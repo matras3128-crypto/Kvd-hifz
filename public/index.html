@@ -10065,5 +10065,697 @@ initCloud();
   setTimeout(refresh, 1200);
 })();
        </script>
+   <script>
+/* ==========================================================
+   КОНСОЛЬ ВЛАДЕЛЬЦА · иконка + команды на русском
+   Вставить перед </body>
+   ========================================================== */
+(function () {
+  if (window.__hifzConsole) return;
+  window.__hifzConsole = true;
+
+  var C = {
+    open: false, tall: false, sound: true, busy: false,
+    log: [], hist: [], hi: -1, draft: "",
+    members: [], bans: [], cards: [], loaded: false,
+    seq: 0, last: "", sug: []
+  };
+  var AC = null;
+
+  function tone(f, d, g, sl) {
+    if (!C.sound) return;
+    try {
+      if (typeof prefs !== "undefined" && prefs.sound === false) return;
+      if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+      if (AC.state === "suspended") AC.resume();
+      var t = AC.currentTime, o = AC.createOscillator(), v = AC.createGain();
+      o.type = "triangle"; o.frequency.setValueAtTime(f, t);
+      if (sl) o.frequency.exponentialRampToValueAtTime(sl, t + d);
+      v.gain.setValueAtTime(.0001, t);
+      v.gain.exponentialRampToValueAtTime(g, t + .01);
+      v.gain.exponentialRampToValueAtTime(.0001, t + d);
+      o.connect(v).connect(AC.destination); o.start(t); o.stop(t + d + .03);
+    } catch (e) {}
+  }
+  function sfx(k) {
+    if (k === "ok") { tone(740, .07, .028); setTimeout(function () { tone(1108, .1, .022); }, 60); }
+    if (k === "err") tone(190, .16, .035, 130);
+    if (k === "key") tone(880, .025, .014);
+    if (k === "open") tone(520, .06, .024, 760);
+  }
+
+  function E(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function own() { try { return typeof isOwner === "function" && isOwner(); } catch (e) { return false; } }
+  function me() { try { return typeof member !== "undefined" ? member : null; } catch (e) { return null; } }
+  function norm(s) { return String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[«»"'\[\]()]/g, " ").replace(/\s+/g, " ").trim(); }
+  function S() { try { return typeof state !== "undefined" ? state : { students: [], passages: [], events: [] }; } catch (e) { return { students: [], passages: [], events: [] }; } }
+  function surah(n) { try { return SURAHS[n - 1][1]; } catch (e) { return "сура " + n; } }
+
+  function push(kind, text, extra) {
+    C.seq++;
+    C.log.push(Object.assign({ id: C.seq, kind: kind, text: text, at: new Date() }, extra || {}));
+    if (C.log.length > 160) C.log.shift();
+    C.last = ""; paint();
+    var box = document.getElementById("ccLog");
+    if (box) requestAnimationFrame(function () { box.scrollTop = box.scrollHeight; });
+  }
+
+  async function load() {
+    if (!own()) return;
+    try {
+      var r = await rpc("hifz_moderation_state");
+      if (!r.error && r.data) { C.members = r.data.members || []; C.bans = r.data.bans || []; }
+    } catch (e) {}
+    try {
+      var c = await rpc("hifz_linkable_cards");
+      if (!c.error) C.cards = c.data || [];
+    } catch (e) {}
+    C.loaded = true;
+  }
+
+  function resolve(q) {
+    var n = norm(q);
+    if (!n) return { none: true };
+    var pool = C.members.map(function (m) {
+      return { key: m.user_id, label: m.name || m.email, sub: m.email, role: m.role, obj: m, hay: norm((m.name || "") + " " + (m.email || "")) };
+    });
+    var exact = pool.filter(function (p) { return norm(p.label) === n || norm(p.sub) === n; });
+    if (exact.length === 1) return { one: exact[0] };
+    var start = pool.filter(function (p) { return p.hay.indexOf(n) === 0 || norm(p.label).indexOf(n) === 0; });
+    if (start.length === 1) return { one: start[0] };
+    var part = pool.filter(function (p) { return p.hay.indexOf(n) >= 0; });
+    if (part.length === 1) return { one: part[0] };
+    if (part.length > 1) return { many: part };
+    var toks = n.split(" ");
+    var score = pool.map(function (p) {
+      var s = 0;
+      toks.forEach(function (t) { if (t.length > 1 && p.hay.indexOf(t) >= 0) s++; });
+      return { p: p, s: s };
+    }).filter(function (x) { return x.s > 0; }).sort(function (a, b) { return b.s - a.s; });
+    if (score.length === 1) return { one: score[0].p };
+    if (score.length > 1) return { many: score.map(function (x) { return x.p; }) };
+    return { none: true };
+  }
+
+  function resolveCard(q) {
+    var n = norm(q);
+    var pool = C.cards.map(function (c) { return { key: c.id, label: c.name, sub: c.grp, hay: norm(c.name + " " + (c.grp || "")) }; });
+    var ex = pool.filter(function (p) { return norm(p.label) === n; });
+    if (ex.length === 1) return { one: ex[0] };
+    var pa = pool.filter(function (p) { return p.hay.indexOf(n) >= 0; });
+    if (pa.length === 1) return { one: pa[0] };
+    if (pa.length > 1) return { many: pa };
+    return { none: true };
+  }
+
+  var ROLE = {
+    "учителем": "teacher", "учителя": "teacher", "наставником": "teacher",
+    "преподавателем": "teacher", "учителемagain": "teacher",
+    "ученицей": "student", "учеником": "student", "ученице": "student", "студенткой": "student"
+  };
+
+  function parse(raw) {
+    var t = norm(raw);
+    if (!t) return null;
+    var m;
+
+    if (/^(помощь|команды|help|\?|что умеешь)$/.test(t)) return { cmd: "help" };
+    if (/^(участники|список|команда|все|кто есть)$/.test(t)) return { cmd: "list" };
+    if (/^(кто в сети|онлайн|в сети|кто онлайн)$/.test(t)) return { cmd: "online" };
+    if (/^(заявки|ожидают|на проверке|заявки на проверке)$/.test(t)) return { cmd: "requests" };
+    if (/^(повторения|на сегодня|сколько сегодня|долги|сегодня)$/.test(t)) return { cmd: "due" };
+    if (/^(статистика|сводка|итоги|сколько всего)$/.test(t)) return { cmd: "stats" };
+    if (/^(очистить|clear|cls|стереть)$/.test(t)) return { cmd: "clear" };
+    if (/^(баны|бан лист|забаненные|исключенные)$/.test(t)) return { cmd: "bans" };
+
+    m = t.match(/^(?:сделать|назначить|повысить|перевести|понизить)\s+(.+?)\s+(учителем|наставником|преподавателем|ученицей|учеником|студенткой|владельцем|админом)$/);
+    if (m) return { cmd: "role", who: m[1], role: m[2] };
+    m = t.match(/^(?:сделать|назначить)\s+(учителем|наставником|ученицей|учеником)\s+(.+)$/);
+    if (m) return { cmd: "role", who: m[2], role: m[1] };
+
+    m = t.match(/^(?:исключить|забанить|удалить|бан)\s+навсегда\s+(.+)$/);
+    if (m) return { cmd: "forever", who: m[1] };
+    m = t.match(/^навсегда\s+(?:исключить|забанить|удалить)\s+(.+)$/);
+    if (m) return { cmd: "forever", who: m[1] };
+
+    m = t.match(/^(?:разбанить|разбань|вернуть|восстановить|снять бан с|снять бан)\s+(.+)$/);
+    if (m) return { cmd: "unban", who: m[1] };
+
+    m = t.match(/^привязать\s+(.+?)\s+(?:к|→|->|=>)\s+(.+)$/);
+    if (m) return { cmd: "link", who: m[1], card: m[2] };
+    m = t.match(/^отвязать\s+(.+)$/);
+    if (m) return { cmd: "unlink", who: m[1] };
+
+    m = t.match(/^(?:удалить|убрать)\s+(.+)$/);
+    if (m) return { cmd: "remove", who: m[1] };
+    m = t.match(/^(?:исключить|забанить|бан)\s+(.+)$/);
+    if (m) return { cmd: "ban", who: m[1] };
+
+    m = t.match(/^(?:найти|поиск|кто такой|кто такая|инфо)\s+(.+)$/);
+    if (m) return { cmd: "find", who: m[1] };
+
+    return { cmd: "unknown", raw: t };
+  }
+
+  function intent(p) {
+    if (!p) return "";
+    var map = {
+      help: "справка по командам", list: "список участников", online: "кто сейчас в сети",
+      requests: "заявки на проверке", due: "повторения на сегодня", stats: "сводка журнала",
+      clear: "очистить консоль", bans: "список банов", unknown: "команда не распознана"
+    };
+    if (map[p.cmd]) return map[p.cmd];
+    var r = resolve(p.who);
+    var name = r.one ? r.one.label : (r.many ? "несколько совпадений" : "не найден");
+    if (p.cmd === "role") return "роль: " + name + " → " + (ROLE[p.role] === "teacher" ? "учитель" : ROLE[p.role] === "student" ? "ученица" : p.role);
+    if (p.cmd === "forever") return "вечный бан: " + name;
+    if (p.cmd === "ban") return "исключить (обратимо): " + name;
+    if (p.cmd === "remove") return "удалить из журнала: " + name;
+    if (p.cmd === "unban") return "снять бан: " + p.who;
+    if (p.cmd === "link") return "привязать " + name + " к карточке «" + p.card + "»";
+    if (p.cmd === "unlink") return "отвязать " + name;
+    if (p.cmd === "find") return "показать: " + name;
+    return "";
+  }
+
+  function errText(e) {
+    var s = String((e && e.message) || e || "");
+    if (/FORBIDDEN/.test(s)) return "только владелец";
+    if (/SELF_ACTION|SELF_ROLE/.test(s)) return "нельзя применить к себе";
+    if (/OWNER_PROTECTED/.test(s)) return "владелец защищён";
+    if (/PERMANENT_BAN/.test(s)) return "бан вечный — снятие только через SQL";
+    if (/NO_MEMBER/.test(s)) return "участник не найден";
+    if (/BAD_ROLE/.test(s)) return "роль может быть учитель или ученица";
+    if (/CARD_TAKEN/.test(s)) return "карточка занята другим аккаунтом";
+    if (/NOT_STUDENT/.test(s)) return "привязка только для учениц";
+    if (/NOT_LINKED/.test(s)) return "аккаунт не привязан";
+    return s;
+  }
+
+  async function run(p, raw) {
+    if (!p) return;
+    C.busy = true; C.last = ""; paint();
+
+    try {
+      if (p.cmd === "clear") { C.log = []; push("info", "Консоль очищена."); return; }
+      if (p.cmd === "help") {
+        push("list", "Команды", { rows: [
+          ["сделать ‹имя› учителем", "повысить до учителя"],
+          ["сделать ‹имя› ученицей", "вернуть в ученицы"],
+          ["исключить ‹имя›", "бан, можно вернуть"],
+          ["исключить навсегда ‹имя›", "вечный бан, необратимо"],
+          ["удалить ‹имя›", "убрать из журнала без бана"],
+          ["разбанить ‹почта›", "снять обычный бан"],
+          ["привязать ‹имя› к ‹карточка›", "связать аккаунт с журналом"],
+          ["отвязать ‹имя›", "снять привязку"],
+          ["найти ‹имя›", "карточка участника"],
+          ["участники / кто в сети / заявки", "списки"],
+          ["повторения / статистика / баны", "сводки"]
+        ] });
+        return;
+      }
+      if (p.cmd === "list") {
+        if (!C.members.length) { push("info", "Участников нет."); return; }
+        push("list", "Участники · " + C.members.length, { rows: C.members.map(function (m) {
+          var card = C.cards.find(function (c) { return c.id === m.student_id; });
+          return [m.name || m.email, (m.role === "owner" ? "владелец" : m.role === "teacher" ? "учитель" : "ученица") + (card ? " · " + card.name : m.role === "student" ? " · без карточки" : "")];
+        }) });
+        return;
+      }
+      if (p.cmd === "bans") {
+        if (!C.bans.length) { push("info", "Банов нет."); return; }
+        push("list", "Баны · " + C.bans.length, { rows: C.bans.map(function (b) {
+          return [b.email || b.user_id, (b.permanent ? "навсегда" : "обратимый") + (b.reason ? " · " + b.reason : "")];
+        }) });
+        return;
+      }
+      if (p.cmd === "online") {
+        var r = await client.from("hifz_members").select("name,email,role,last_seen_at");
+        if (r.error) throw r.error;
+        var now = Date.now();
+        var rows = (r.data || []).map(function (m) {
+          var d = m.last_seen_at ? Math.round((now - new Date(m.last_seen_at).getTime()) / 60000) : null;
+          var st = d === null ? "не заходил" : d < 2 ? "в сети" : d < 60 ? d + " мин назад" : Math.round(d / 60) + " ч назад";
+          return [m.name || m.email, st];
+        }).sort(function (a, b) { return (a[1] === "в сети" ? -1 : 0) - (b[1] === "в сети" ? -1 : 0); });
+        push("list", "Присутствие", { rows: rows });
+        return;
+      }
+      if (p.cmd === "requests") {
+        var q = await client.from("hifz_requests").select("*").eq("status", "pending").order("created_at");
+        if (q.error) throw q.error;
+        if (!(q.data || []).length) { push("ok", "Заявок на проверке нет."); return; }
+        push("list", "На проверке · " + q.data.length, { rows: q.data.map(function (x) {
+          var st = S().students.find(function (s) { return s.id === x.student_id; });
+          return [st ? st.name : "ученица", surah(x.surah) + " · " + x.from_ayah + "–" + x.to_ayah];
+        }) });
+        return;
+      }
+      if (p.cmd === "due") {
+        var t = new Date().toISOString().slice(0, 10);
+        var due = S().passages.filter(function (p2) { return (p2.stage || 0) < 7 && p2.next && p2.next <= t; });
+        if (!due.length) { push("ok", "На сегодня повторений нет."); return; }
+        var by = {};
+        due.forEach(function (p2) { by[p2.sid] = (by[p2.sid] || 0) + 1; });
+        push("list", "Повторений сегодня · " + due.length, { rows: Object.keys(by).map(function (sid) {
+          var st = S().students.find(function (s) { return s.id === sid; });
+          return [st ? st.name : "—", by[sid] + " отрывков"];
+        }) });
+        return;
+      }
+      if (p.cmd === "stats") {
+        var s2 = S();
+        push("list", "Сводка", { rows: [
+          ["Учениц", String(s2.students.length)],
+          ["Отрывков", String(s2.passages.length)],
+          ["Записей журнала", String(s2.events.length)],
+          ["Аккаунтов", String(C.members.length)],
+          ["Банов", String(C.bans.length)],
+          ["Карточек без аккаунта", String(C.cards.filter(function (c) { return !c.claimed_by; }).length)]
+        ] });
+        return;
+      }
+      if (p.cmd === "unknown") {
+        push("err", "Не понял: «" + p.raw + "». Напиши «помощь».");
+        sfx("err"); return;
+      }
+
+      if (p.cmd === "unban") {
+        var ur = await rpc("hifz_unban", { p_key: p.who.trim() });
+        if (ur.error) throw ur.error;
+        push("ok", "Бан снят: " + p.who + " (записей убрано: " + ((ur.data && ur.data.removed) || 0) + ")");
+        sfx("ok"); await load(); return;
+      }
+
+      var r2 = resolve(p.who);
+      if (r2.none) { push("err", "Не нашёл «" + p.who + "». Напиши «участники»."); sfx("err"); return; }
+      if (r2.many) {
+        push("pick", "Кого именно?", { picks: r2.many.slice(0, 6).map(function (x) { return { key: x.key, label: x.label, sub: x.sub }; }), raw: raw, who: p.who });
+        return;
+      }
+      var target = r2.one;
+
+      if (p.cmd === "find") {
+        var mm = target.obj;
+        var card2 = C.cards.find(function (c) { return c.id === mm.student_id; });
+        push("list", target.label, { rows: [
+          ["Почта", mm.email || "—"],
+          ["Роль", mm.role === "owner" ? "владелец" : mm.role === "teacher" ? "учитель" : "ученица"],
+          ["Карточка", card2 ? card2.name + (card2.grp ? " · " + card2.grp : "") : "не привязан"],
+          ["В журнале с", mm.created_at ? new Date(mm.created_at).toLocaleDateString("ru-RU") : "—"]
+        ] });
+        return;
+      }
+
+      if (p.cmd === "role") {
+        var role = ROLE[p.role];
+        if (!role) { push("err", "Роль «" + p.role + "» недоступна. Можно: учителем, ученицей."); sfx("err"); return; }
+        if (target.role === "owner") { push("err", "Владельцу роль не меняется."); sfx("err"); return; }
+        var rr = await rpc("hifz_set_role", { p_user: target.key, p_role: role });
+        if (rr.error) throw rr.error;
+        push("ok", target.label + " → " + (role === "teacher" ? "учитель" : "ученица"));
+        sfx("ok"); await load(); return;
+      }
+
+      if (p.cmd === "link") {
+        var cr = resolveCard(p.card);
+        if (cr.none) { push("err", "Карточка «" + p.card + "» не найдена."); sfx("err"); return; }
+        if (cr.many) { push("err", "Карточек несколько: " + cr.many.map(function (x) { return x.label; }).join(", ")); sfx("err"); return; }
+        var lr = await rpc("hifz_link_student", { p_user: target.key, p_student: cr.one.key });
+        if (lr.error) throw lr.error;
+        push("ok", target.label + " привязан к «" + cr.one.label + "»");
+        sfx("ok"); await load(); return;
+      }
+
+      if (p.cmd === "unlink") {
+        var ulr = await rpc("hifz_unlink_student", { p_user: target.key });
+        if (ulr.error) throw ulr.error;
+        push("ok", target.label + " отвязан от карточки");
+        sfx("ok"); await load(); return;
+      }
+
+      if (p.cmd === "ban") {
+        var br = await rpc("hifz_ban_temp", { p_user: target.key, p_reason: p.reason || null });
+        if (br.error) throw br.error;
+        push("ok", target.label + " исключён. Вернуть: разбанить " + (target.obj.email || target.key));
+        sfx("ok"); await load(); return;
+      }
+
+      if (p.cmd === "remove") {
+        var dr = await rpc("hifz_remove_member", { p_user: target.key });
+        if (dr.error) throw dr.error;
+        push("ok", target.label + " удалён из журнала. Прогресс сохранён, бан не поставлен.");
+        sfx("ok"); await load(); return;
+      }
+
+      if (p.cmd === "forever") {
+        var fr = await rpc("hifz_ban_forever", { p_user: target.key, p_reason: p.reason || null, p_drop_student: !!p.drop });
+        if (fr.error) throw fr.error;
+        push("ok", target.label + " исключён навсегда." + (p.drop ? " Карточка и прогресс удалены." : " Прогресс сохранён."));
+        sfx("ok"); await load(); return;
+      }
+
+    } catch (e) {
+      push("err", errText(e)); sfx("err");
+    } finally {
+      C.busy = false; C.last = ""; paint();
+    }
+  }
+
+  function submit(raw) {
+    var text = String(raw || "").trim();
+    if (!text) return;
+    C.hist.unshift(text); if (C.hist.length > 60) C.hist.pop();
+    C.hi = -1; C.draft = "";
+    push("in", text);
+    var p = parse(text);
+    if (!p) return;
+
+    if (p.who) {
+      var tail = p.who;
+      var reason = null;
+      var cm = tail.match(/^(.+?)\s*[:—-]\s*(.+)$/);
+      if (cm && (p.cmd === "ban" || p.cmd === "forever")) { tail = cm[1]; reason = cm[2]; }
+      if (p.cmd === "forever" && /\s+с (прогрессом|карточкой)$/.test(tail)) {
+        p.drop = true; tail = tail.replace(/\s+с (прогрессом|карточкой)$/, "");
+      }
+      p.who = tail.trim(); p.reason = reason;
+    }
+
+    if (p.cmd === "forever" || p.cmd === "remove" || p.cmd === "ban") {
+      var r = resolve(p.who);
+      var label = r.one ? r.one.label : p.who;
+      var warn = p.cmd === "forever"
+        ? "Вечный бан. Снять из интерфейса нельзя" + (p.drop ? ", карточка и прогресс будут удалены" : "") + "."
+        : p.cmd === "remove" ? "Удаление из журнала без бана. Сможет вернуться по приглашению."
+        : "Обратимый бан. Вернуть командой «разбанить».";
+      push("confirm", label + " — " + warn, { job: p, raw: text });
+      sfx("key");
+      return;
+    }
+    run(p, text);
+  }
+
+  /* ---------- разметка ---------- */
+  function suggestions(v) {
+    var t = norm(v);
+    if (!t) return [];
+    var verbs = ["сделать", "исключить", "исключить навсегда", "удалить", "разбанить", "привязать", "отвязать", "найти", "участники", "кто в сети", "заявки", "повторения", "статистика", "баны", "помощь"];
+    var words = t.split(" ");
+    if (words.length === 1) {
+      return verbs.filter(function (x) { return x.indexOf(t) === 0 && x !== t; }).slice(0, 5);
+    }
+    var p = parse(t);
+    if (p && p.who) {
+      var n = norm(p.who);
+      if (!n) return [];
+      return C.members
+        .filter(function (m) { return norm((m.name || "") + " " + (m.email || "")).indexOf(n) >= 0; })
+        .slice(0, 5)
+        .map(function (m) {
+          var name = m.name || m.email;
+          if (p.cmd === "role") return t.replace(new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$"), "").trim() + " " + name + " учителем";
+          return verbs.find(function (x) { return t.indexOf(x) === 0; }) + " " + name;
+        });
+    }
+    return [];
+  }
+
+  function logHTML() {
+    if (!C.log.length) {
+      return '<div class="cc-empty">Напиши команду по-русски.<br><span>например: сделать Айша учителем</span><br><span>или: помощь</span></div>';
+    }
+    return C.log.map(function (e) {
+      if (e.kind === "in") return '<div class="cc-in"><i>›</i><span>' + E(e.text) + '</span></div>';
+      if (e.kind === "ok") return '<div class="cc-ok">✓ ' + E(e.text) + '</div>';
+      if (e.kind === "err") return '<div class="cc-err">✕ ' + E(e.text) + '</div>';
+      if (e.kind === "info") return '<div class="cc-info">' + E(e.text) + '</div>';
+      if (e.kind === "list") {
+        return '<div class="cc-list"><b>' + E(e.text) + '</b>' +
+          (e.rows || []).map(function (r) {
+            return '<div class="cc-r"><span>' + E(r[0]) + '</span><i>' + E(r[1]) + '</i></div>';
+          }).join("") + '</div>';
+      }
+      if (e.kind === "pick") {
+        return '<div class="cc-pick"><b>' + E(e.text) + '</b><div class="cc-chips">' +
+          (e.picks || []).map(function (p) {
+            return '<button class="cc-chip" data-cc="pick" data-id="' + e.id + '" data-key="' + E(p.key) + '">' + E(p.label) + '</button>';
+          }).join("") + '</div></div>';
+      }
+      if (e.kind === "confirm") {
+        return '<div class="cc-confirm"><b>Подтверди действие</b><p>' + E(e.text) + '</p>' +
+          (e.done ? '<div class="cc-done">закрыто</div>' :
+            '<div class="cc-chips"><button class="cc-chip go" data-cc="yes" data-id="' + e.id + '">Подтвердить</button>' +
+            '<button class="cc-chip" data-cc="no" data-id="' + e.id + '">Отмена</button></div>') + '</div>';
+      }
+      return "";
+    }).join("");
+  }
+
+  function paint() {
+    var box = document.getElementById("ccPanel");
+    if (!box) return;
+    var p = parse(C.draft);
+    var hint = intent(p);
+    var sug = suggestions(C.draft);
+
+    var html =
+      '<div class="cc-head">' +
+        '<span class="cc-dot"></span>' +
+        '<div class="cc-title"><b>Консоль владельца</b><small>' + (C.loaded ? C.members.length + " аккаунтов" : "загрузка…") + '</small></div>' +
+        '<button class="cc-ib" data-cc="help" title="Справка">?</button>' +
+        '<button class="cc-ib" data-cc="sound" title="Звук">' + (C.sound ? "🔊" : "🔇") + '</button>' +
+        '<button class="cc-ib" data-cc="tall" title="Размер">' + (C.tall ? "▾" : "▴") + '</button>' +
+        '<button class="cc-ib" data-cc="clear" title="Очистить">⌫</button>' +
+        '<button class="cc-ib" data-cc="close" title="Закрыть">✕</button>' +
+      '</div>' +
+      '<div class="cc-log" id="ccLog">' + logHTML() + '</div>' +
+      (sug.length ? '<div class="cc-sug">' + sug.map(function (s, i) {
+        return '<button class="cc-s' + (i === 0 ? " first" : "") + '" data-cc="sug" data-v="' + E(s) + '">' + E(s) + '</button>';
+      }).join("") + '</div>' : "") +
+      '<div class="cc-inputrow">' +
+        '<i class="cc-prompt">›</i>' +
+        '<input id="ccInput" class="cc-input" autocomplete="off" spellcheck="false" placeholder="команда на русском…" value="' + E(C.draft) + '"' + (C.busy ? " disabled" : "") + '>' +
+        '<button class="cc-send" data-cc="send"' + (C.busy ? " disabled" : "") + '>↵</button>' +
+      '</div>' +
+      '<div class="cc-hint">' + (C.busy ? "выполняю…" : hint ? E(hint) : "Enter — выполнить · ↑↓ — история · Tab — подсказка · Esc — закрыть") + '</div>';
+
+    if (html === C.last) return;
+    C.last = html;
+    var active = document.activeElement && document.activeElement.id === "ccInput";
+    var pos = active ? document.activeElement.selectionStart : null;
+    box.innerHTML = html;
+    box.classList.toggle("tall", C.tall);
+    var inp = document.getElementById("ccInput");
+    if (inp && (active || C.open)) {
+      inp.focus();
+      if (pos !== null) try { inp.setSelectionRange(pos, pos); } catch (e) {}
+    }
+    var lg = document.getElementById("ccLog");
+    if (lg) lg.scrollTop = lg.scrollHeight;
+  }
+
+  function mount() {
+    if (!own()) {
+      var b0 = document.getElementById("ccFab"); if (b0) b0.remove();
+      var p0 = document.getElementById("ccPanel"); if (p0) p0.remove();
+      return;
+    }
+    if (!document.getElementById("ccFab")) {
+      var fab = document.createElement("button");
+      fab.id = "ccFab";
+      fab.type = "button";
+      fab.className = "cc-fab";
+      fab.title = "Консоль владельца";
+      fab.setAttribute("data-cc", "toggle");
+      fab.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M7 10l2.5 2L7 14M12.5 15h4"/></svg>';
+      document.body.appendChild(fab);
+    }
+    if (C.open && !document.getElementById("ccPanel")) {
+      var pan = document.createElement("div");
+      pan.id = "ccPanel";
+      pan.className = "cc-panel";
+      document.body.appendChild(pan);
+      C.last = "";
+      paint();
+      load().then(function () { C.last = ""; paint(); });
+    }
+    if (!C.open) { var pp = document.getElementById("ccPanel"); if (pp) pp.remove(); }
+  }
+
+  if (!document.getElementById("cc-css")) {
+    var st = document.createElement("style");
+    st.id = "cc-css";
+    st.textContent = [
+      ".cc-fab{position:fixed;right:16px;bottom:16px;z-index:870;width:46px;height:46px;border-radius:14px;",
+      "  display:grid;place-items:center;cursor:pointer;color:#d9a94e;background:#0e1611;",
+      "  border:1px solid #33452f;box-shadow:0 8px 24px rgba(8,14,10,.4);transition:transform .16s,box-shadow .16s,color .16s}",
+      ".cc-fab:hover{transform:translateY(-2px);color:#e8c06a;box-shadow:0 12px 30px rgba(8,14,10,.5)}",
+      ".cc-fab:active{transform:scale(.95)}",
+      ".cc-panel{--bg:#0e1611;--bg2:#141f18;--ln:#26352b;--ink:#e6f0e6;--dim:#8fa593;",
+      "  --brass:#d9a94e;--em:#4cc38a;--red:#e2695a;--cy:#3fb3bd;",
+      "  position:fixed;right:16px;bottom:72px;z-index:871;width:min(420px,calc(100vw - 32px));",
+      "  height:min(400px,calc(100vh - 120px));display:flex;flex-direction:column;",
+      "  background:var(--bg);border:1px solid var(--ln);border-radius:16px;overflow:hidden;",
+      "  box-shadow:0 18px 50px rgba(6,12,8,.5);font-family:'Manrope',system-ui,sans-serif;color:var(--ink);",
+      "  animation:ccIn .2s cubic-bezier(.2,.8,.3,1) both}",
+      ".cc-panel.tall{height:min(640px,calc(100vh - 110px))}",
+      "@keyframes ccIn{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}",
+      ".cc-head{display:flex;align-items:center;gap:8px;padding:10px 12px;background:var(--bg2);border-bottom:1px solid var(--ln)}",
+      ".cc-dot{width:8px;height:8px;border-radius:50%;background:var(--em);flex:none;box-shadow:0 0 0 3px rgba(76,195,138,.18)}",
+      ".cc-title{flex:1;min-width:0}",
+      ".cc-title b{display:block;font-size:12.5px;font-weight:800;letter-spacing:.1px}",
+      ".cc-title small{display:block;font-size:10px;font-weight:600;color:var(--dim);margin-top:1px}",
+      ".cc-ib{width:26px;height:26px;border-radius:8px;border:1px solid var(--ln);background:transparent;",
+      "  color:var(--dim);cursor:pointer;font-size:11px;display:grid;place-items:center;transition:.14s;flex:none}",
+      ".cc-ib:hover{color:var(--brass);border-color:var(--brass)}",
+      ".cc-log{flex:1;overflow-y:auto;padding:11px 12px;display:flex;flex-direction:column;gap:7px;font-size:12px;line-height:1.5}",
+      ".cc-log{scrollbar-width:thin;scrollbar-color:var(--brass) var(--bg2)}",
+      ".cc-log::-webkit-scrollbar{width:9px}",
+      ".cc-log::-webkit-scrollbar-track{background:var(--bg2)}",
+      ".cc-log::-webkit-scrollbar-thumb{background:#3d5238;border-radius:7px;border:2px solid var(--bg2)}",
+      ".cc-log::-webkit-scrollbar-thumb:hover{background:var(--brass)}",
+      ".cc-empty{color:var(--dim);font-size:12px;line-height:1.7;padding:8px 2px}",
+      ".cc-empty span{color:var(--brass);font-family:ui-monospace,Menlo,monospace;font-size:11px}",
+      ".cc-in{display:flex;gap:7px;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:var(--ink)}",
+      ".cc-in i{color:var(--brass);font-style:normal}",
+      ".cc-ok{color:var(--em);font-weight:700;font-size:11.5px}",
+      ".cc-err{color:var(--red);font-weight:700;font-size:11.5px}",
+      ".cc-info{color:var(--dim);font-size:11.5px}",
+      ".cc-list{background:var(--bg2);border:1px solid var(--ln);border-radius:10px;padding:9px 10px}",
+      ".cc-list>b{display:block;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--brass);margin-bottom:6px}",
+      ".cc-r{display:flex;gap:9px;justify-content:space-between;padding:3px 0;border-top:1px solid rgba(38,53,43,.6)}",
+      ".cc-r:first-of-type{border-top:0}",
+      ".cc-r span{font-weight:700;font-size:11.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".cc-r i{font-style:normal;font-size:10.5px;color:var(--dim);text-align:right;flex:none;max-width:56%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".cc-pick>b,.cc-confirm>b{display:block;font-size:11px;font-weight:800;color:var(--brass);margin-bottom:6px}",
+      ".cc-confirm{background:rgba(226,105,90,.08);border:1px solid rgba(226,105,90,.34);border-radius:10px;padding:9px 10px}",
+      ".cc-confirm>b{color:var(--red)}",
+      ".cc-confirm p{font-size:11.5px;color:var(--ink);line-height:1.5;margin-bottom:8px}",
+      ".cc-done{font-size:10.5px;color:var(--dim)}",
+      ".cc-chips{display:flex;flex-wrap:wrap;gap:5px}",
+      ".cc-chip{border:1px solid var(--ln);background:var(--bg2);color:var(--ink);cursor:pointer;",
+      "  font:inherit;font-weight:700;font-size:11px;padding:5px 10px;border-radius:8px;transition:.14s}",
+      ".cc-chip:hover{border-color:var(--brass);color:var(--brass)}",
+      ".cc-chip.go{background:linear-gradient(135deg,#b8483a,#e2695a);border-color:transparent;color:#fff}",
+      ".cc-chip.go:hover{filter:brightness(1.1);color:#fff}",
+      ".cc-sug{display:flex;gap:5px;overflow-x:auto;padding:7px 12px;border-top:1px solid var(--ln);background:var(--bg2)}",
+      ".cc-sug{scrollbar-width:none}.cc-sug::-webkit-scrollbar{height:0}",
+      ".cc-s{border:1px dashed var(--ln);background:transparent;color:var(--dim);cursor:pointer;white-space:nowrap;",
+      "  font:inherit;font-size:10.5px;font-weight:700;padding:4px 9px;border-radius:7px;flex:none}",
+      ".cc-s.first{border-style:solid;border-color:var(--brass);color:var(--brass)}",
+      ".cc-s:hover{color:var(--brass);border-color:var(--brass)}",
+      ".cc-inputrow{display:flex;align-items:center;gap:8px;padding:9px 12px;border-top:1px solid var(--ln)}",
+      ".cc-prompt{color:var(--brass);font-family:ui-monospace,Menlo,monospace;font-size:15px;font-style:normal;line-height:1}",
+      ".cc-input{flex:1;min-width:0;background:transparent;border:0;color:var(--ink);",
+      "  font-family:ui-monospace,Menlo,monospace;font-size:12.5px;padding:6px 0;min-height:30px}",
+      ".cc-input:focus{outline:none;box-shadow:none;background:transparent;border:0}",
+      ".cc-input::placeholder{color:#5d7263}",
+      ".cc-send{width:30px;height:30px;border-radius:9px;border:1px solid var(--ln);background:var(--bg2);",
+      "  color:var(--brass);cursor:pointer;font-size:13px;flex:none;transition:.14s}",
+      ".cc-send:hover{border-color:var(--brass);background:#1b2a1e}",
+      ".cc-send:disabled{opacity:.4;cursor:not-allowed}",
+      ".cc-hint{padding:0 12px 9px;font-size:10px;font-weight:600;color:var(--dim);min-height:16px}",
+      "@media(max-width:560px){.cc-panel{right:8px;left:8px;width:auto;bottom:66px}.cc-fab{right:12px;bottom:12px}}",
+      "@media(prefers-reduced-motion:reduce){.cc-panel{animation:none}}"
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  /* ---------- события ---------- */
+  document.addEventListener("click", async function (e) {
+    var t = e.target.closest("[data-cc]");
+    if (!t) return;
+    var a = t.dataset.cc;
+    e.preventDefault(); e.stopPropagation();
+
+    if (a === "toggle") {
+      C.open = !C.open; sfx("open"); mount();
+      if (C.open && !C.log.length) push("info", "Готов. Напиши «помощь» для списка команд.");
+      return;
+    }
+    if (a === "close") { C.open = false; mount(); return; }
+    if (a === "tall") { C.tall = !C.tall; C.last = ""; paint(); sfx("key"); return; }
+    if (a === "sound") { C.sound = !C.sound; if (C.sound) sfx("key"); C.last = ""; paint(); return; }
+    if (a === "clear") { C.log = []; C.last = ""; paint(); sfx("key"); return; }
+    if (a === "help") { submit("помощь"); return; }
+    if (a === "send") { var i = document.getElementById("ccInput"); submit(i ? i.value : C.draft); C.draft = ""; C.last = ""; paint(); return; }
+    if (a === "sug") { C.draft = t.dataset.v; C.last = ""; paint(); sfx("key"); return; }
+    if (a === "pick") {
+      var ent = C.log.find(function (x) { return x.id === Number(t.dataset.id); });
+      if (!ent) return;
+      var picked = C.members.find(function (m) { return m.user_id === t.dataset.key; });
+      if (!picked) return;
+      var raw2 = ent.raw.replace(new RegExp(ent.who.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), picked.name || picked.email);
+      ent.done = true;
+      submit(raw2);
+      return;
+    }
+    if (a === "yes" || a === "no") {
+      var en = C.log.find(function (x) { return x.id === Number(t.dataset.id); });
+      if (!en || en.done) return;
+      en.done = true; C.last = ""; paint();
+      if (a === "no") { push("info", "Отменено."); sfx("key"); return; }
+      await run(en.job, en.raw);
+      return;
+    }
+  }, true);
+
+  document.addEventListener("input", function (e) {
+    if (e.target.id !== "ccInput") return;
+    C.draft = e.target.value;
+    C.last = ""; paint();
+  }, true);
+
+  document.addEventListener("keydown", function (e) {
+    if (!C.open) return;
+    var inp = document.getElementById("ccInput");
+    if (e.key === "Escape") { e.preventDefault(); C.open = false; mount(); return; }
+    if (!inp || document.activeElement !== inp) return;
+
+    if (e.key === "Enter") {
+      e.preventDefault();
+      var v = inp.value;
+      C.draft = ""; C.last = "";
+      submit(v); paint();
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (C.hi < C.hist.length - 1) { C.hi++; C.draft = C.hist[C.hi]; C.last = ""; paint(); }
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (C.hi > 0) { C.hi--; C.draft = C.hist[C.hi]; }
+      else { C.hi = -1; C.draft = ""; }
+      C.last = ""; paint();
+      return;
+    }
+    if (e.key === "Tab") {
+      var s = suggestions(C.draft);
+      if (s.length) { e.preventDefault(); C.draft = s[0]; C.last = ""; paint(); sfx("key"); }
+      return;
+    }
+  }, true);
+
+  ["renderView", "renderAll", "go"].forEach(function (n) {
+    var f = window[n];
+    if (typeof f !== "function" || f.__ccWrapped) return;
+    var w = function () { var r = f.apply(this, arguments); setTimeout(mount, 60); return r; };
+    w.__ccWrapped = true;
+    window[n] = w;
+  });
+
+  window.HifzConsole = {
+    open: function () { C.open = true; mount(); },
+    run: submit,
+    state: C
+  };
+
+  setTimeout(mount, 900);
+  setInterval(function () { if (own() && !C.open) load(); }, 90000);
+})();
+   </script>
 </body>
    </html>
