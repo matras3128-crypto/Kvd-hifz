@@ -11277,5 +11277,1045 @@ initCloud();
   setInterval(function () { if (own() && !C.open) load(); }, 90000);
 })();
 </script>
+<script>
+/* ==========================================================
+   ПОСЕЩЕНИЕ · раздел журнала
+   Вставить перед </body>, после остальных блоков.
+   ========================================================== */
+(function () {
+  if (window.__hifzAttendance) return;
+  window.__hifzAttendance = true;
+
+  var LS = "hifz-att-state-v1";
+  var A = {
+    month: null, marks: {}, loaded: false, loading: false,
+    q: "", group: "", sort: "name", density: "normal", mode: "cycle",
+    weekends: true, percents: true, archive: false, demo: false, sound: true,
+    sel: {}, order: [], views: [], undo: [], drawer: null,
+    drag: null, focus: null, bulkDay: null, last: "", chan: null, err: ""
+  };
+
+  var ST = {
+    present: { label: "Присутствовала", short: "П", glyph: "✓" },
+    excused: { label: "Уважительная причина", short: "У", glyph: "~" },
+    absent:  { label: "Без причины", short: "Н", glyph: "✕" }
+  };
+  var WD = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+  var MN = ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
+
+  /* ---------- утилиты ---------- */
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function key(y, m, d) { return y + "-" + pad(m) + "-" + pad(d); }
+  function todayKey() { var d = new Date(); return key(d.getFullYear(), d.getMonth() + 1, d.getDate()); }
+  function firstOfMonth() { var d = new Date(); return key(d.getFullYear(), d.getMonth() + 1, 1); }
+  function parts(k) { var a = k.split("-"); return { y: +a[0], m: +a[1], d: +a[2] }; }
+  function shiftMonth(k, n) {
+    var p = parts(k), d = new Date(p.y, p.m - 1 + n, 1);
+    return key(d.getFullYear(), d.getMonth() + 1, 1);
+  }
+  function daysIn(k) { var p = parts(k); return new Date(p.y, p.m, 0).getDate(); }
+  function monthEnd(k) { var p = parts(k); return key(p.y, p.m, daysIn(k)); }
+  function dow(k) { var p = parts(k); return new Date(p.y, p.m - 1, p.d).getDay(); }
+  function human(k) { var p = parts(k); return p.d + " " + MN[p.m - 1].toLowerCase() + " " + p.y; }
+  function mk(sid, day) { return sid + "|" + day; }
+
+  function E(s) { try { return esc(s); } catch (e) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); } }
+  function ini(s) { try { return initials(s); } catch (e) { return String(s || "?").slice(0, 2).toUpperCase(); } }
+  function S() { try { return typeof state !== "undefined" && state ? state : { students: [] }; } catch (e) { return { students: [] }; } }
+  function staff() { try { return typeof isStaff === "function" && isStaff(); } catch (e) { return false; } }
+  function me() { try { return typeof member !== "undefined" ? member : null; } catch (e) { return null; } }
+  function say(m, t) { try { toast(m, { type: t || "success" }); } catch (e) {} }
+  function isAtt() { try { return ui.view === "attendance"; } catch (e) { return false; } }
+  function pl(n, f) { try { return plural(n, f); } catch (e) { return f[2]; } }
+
+  var AC = null;
+  function tone(f, d, g) {
+    if (!A.sound) return;
+    try {
+      if (typeof prefs !== "undefined" && prefs.sound === false) return;
+      if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+      if (AC.state === "suspended") AC.resume();
+      var t = AC.currentTime, o = AC.createOscillator(), v = AC.createGain();
+      o.type = "sine"; o.frequency.setValueAtTime(f, t);
+      v.gain.setValueAtTime(.0001, t);
+      v.gain.exponentialRampToValueAtTime(g, t + .008);
+      v.gain.exponentialRampToValueAtTime(.0001, t + d);
+      o.connect(v).connect(AC.destination); o.start(t); o.stop(t + d + .03);
+    } catch (e) {}
+  }
+  function sfx(s) {
+    if (s === "present") tone(784, .07, .022);
+    else if (s === "excused") tone(587, .07, .02);
+    else if (s === "absent") tone(311, .09, .024);
+    else if (s === "erase") tone(440, .04, .014);
+    else if (s === "ok") { tone(659, .07, .022); setTimeout(function () { tone(988, .1, .018); }, 62); }
+    else if (s === "err") tone(196, .15, .03);
+    else tone(880, .025, .012);
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(LS, JSON.stringify({
+        q: A.q, group: A.group, sort: A.sort, density: A.density, mode: A.mode,
+        weekends: A.weekends, percents: A.percents, archive: A.archive, sound: A.sound,
+        order: A.order, views: A.views
+      }));
+    } catch (e) {}
+  }
+  function restore() {
+    try {
+      var raw = localStorage.getItem(LS);
+      if (!raw) return;
+      var o = JSON.parse(raw);
+      ["q","group","sort","density","mode","weekends","percents","archive","sound"].forEach(function (k) {
+        if (o[k] !== undefined) A[k] = o[k];
+      });
+      if (Array.isArray(o.order)) A.order = o.order;
+      if (Array.isArray(o.views)) A.views = o.views;
+    } catch (e) {}
+  }
+
+  /* ---------- данные ---------- */
+  async function load() {
+    if (!staff() || !A.month) return;
+    A.loading = true; A.err = ""; paint();
+    try {
+      var r = await client.from("hifz_attendance").select("*")
+        .gte("day", A.month).lte("day", monthEnd(A.month));
+      if (r.error) throw r.error;
+      var map = {};
+      (r.data || []).forEach(function (x) {
+        map[mk(x.student_id, x.day)] = { status: x.status, note: x.note || "", by: x.marked_by, at: x.marked_at };
+      });
+      A.marks = map; A.loaded = true;
+    } catch (e) {
+      A.err = String((e && e.message) || e);
+      A.loaded = true;
+    }
+    A.loading = false; A.last = ""; paint();
+  }
+
+  function students() {
+    var list = (S().students || []).filter(function (s) { return A.archive ? true : !s.archived; });
+    if (A.group) list = list.filter(function (s) { return (s.group || "") === A.group; });
+    if (A.q) {
+      var q = A.q.toLowerCase();
+      list = list.filter(function (s) { return ((s.name || "") + " " + (s.group || "")).toLowerCase().indexOf(q) >= 0; });
+    }
+    var days = visibleDays();
+    function stat(s) {
+      var p = 0, e = 0, a = 0;
+      days.forEach(function (d) {
+        var m = markOf(s.id, d);
+        if (!m) return;
+        if (m.status === "present") p++; else if (m.status === "excused") e++; else a++;
+      });
+      var t = p + e + a;
+      return { p: p, e: e, a: a, t: t, pct: t ? Math.round((p / t) * 100) : null };
+    }
+    list = list.slice();
+    if (A.sort === "name") list.sort(function (x, y) { return String(x.name || "").localeCompare(String(y.name || ""), "ru"); });
+    else if (A.sort === "group") list.sort(function (x, y) { return String(x.group || "").localeCompare(String(y.group || ""), "ru") || String(x.name || "").localeCompare(String(y.name || ""), "ru"); });
+    else if (A.sort === "pct") list.sort(function (x, y) { return (stat(y).pct || 0) - (stat(x).pct || 0); });
+    else if (A.sort === "absent") list.sort(function (x, y) { return stat(y).a - stat(x).a; });
+    else if (A.sort === "manual") {
+      list.sort(function (x, y) {
+        var ix = A.order.indexOf(x.id), iy = A.order.indexOf(y.id);
+        if (ix < 0) ix = 9999; if (iy < 0) iy = 9999;
+        return ix - iy;
+      });
+    }
+    return list.map(function (s) { return { s: s, st: stat(s) }; });
+  }
+
+  function visibleDays() {
+    var n = daysIn(A.month), p = parts(A.month), out = [];
+    for (var d = 1; d <= n; d++) {
+      var k = key(p.y, p.m, d), w = dow(k);
+      if (!A.weekends && (w === 0 || w === 6)) continue;
+      out.push(k);
+    }
+    return out;
+  }
+
+  function demoStatus(sid, day) {
+    var h = 0, s = sid + day;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 997;
+    var w = dow(day);
+    if (w === 0) return null;
+    if (h % 17 === 0) return "absent";
+    if (h % 7 === 0) return "excused";
+    if (h % 23 === 0) return null;
+    return "present";
+  }
+
+  function markOf(sid, day) {
+    var m = A.marks[mk(sid, day)];
+    if (m) return m;
+    if (A.demo) {
+      var d = demoStatus(sid, day);
+      if (d) return { status: d, note: "", demo: true };
+    }
+    return null;
+  }
+
+  /* ---------- мутации ---------- */
+  async function apply(rows, label) {
+    if (!rows.length) return;
+    var prior = rows.map(function (r) {
+      var cur = A.marks[mk(r.sid, r.day)];
+      return { sid: r.sid, day: r.day, status: cur ? cur.status : null, note: cur ? cur.note : "" };
+    });
+    var snapshot = rows.map(function (r) { return { sid: r.sid, day: r.day, prev: A.marks[mk(r.sid, r.day)] }; });
+
+    rows.forEach(function (r) {
+      var k = mk(r.sid, r.day);
+      if (!r.status) delete A.marks[k];
+      else A.marks[k] = { status: r.status, note: r.note || "", by: me() ? me().user_id : null, at: new Date().toISOString() };
+    });
+    A.last = ""; paint();
+
+    var payload = rows.map(function (r) {
+      return { student_id: r.sid, day: r.day, status: r.status || "", note: r.note || "" };
+    });
+    try {
+      var res = await rpc("hifz_att_mark", { p_rows: payload });
+      if (res.error) throw res.error;
+      A.undo.push({ label: label || "отметка", prior: prior });
+      if (A.undo.length > 30) A.undo.shift();
+      sfx(rows.length === 1 ? (rows[0].status || "erase") : "ok");
+      if (rows.length > 1) say((label || "Отмечено") + " · " + rows.length + " " + pl(rows.length, ["клетка", "клетки", "клеток"]));
+      A.last = ""; paint();
+    } catch (e) {
+      snapshot.forEach(function (s) {
+        var k = mk(s.sid, s.day);
+        if (s.prev) A.marks[k] = s.prev; else delete A.marks[k];
+      });
+      A.last = ""; paint();
+      say("Не удалось сохранить: " + String((e && e.message) || e), "danger");
+      sfx("err");
+    }
+  }
+
+  async function undo() {
+    var u = A.undo.pop();
+    if (!u) { say("Нечего возвращать", "info"); return; }
+    var rows = u.prior.map(function (p) { return { sid: p.sid, day: p.day, status: p.status, note: p.note }; });
+    rows.forEach(function (r) {
+      var k = mk(r.sid, r.day);
+      if (!r.status) delete A.marks[k];
+      else A.marks[k] = { status: r.status, note: r.note || "" };
+    });
+    A.last = ""; paint();
+    try {
+      var res = await rpc("hifz_att_mark", { p_rows: rows.map(function (r) { return { student_id: r.sid, day: r.day, status: r.status || "", note: r.note || "" }; }) });
+      if (res.error) throw res.error;
+      say("Возвращено: " + u.label, "info"); sfx("tap");
+    } catch (e) { say("Не удалось вернуть", "danger"); load(); }
+  }
+
+  function nextStatus(cur) {
+    if (!cur) return "present";
+    if (cur === "present") return "excused";
+    if (cur === "excused") return "absent";
+    return null;
+  }
+  function modeStatus() {
+    if (A.mode === "cycle") return undefined;
+    if (A.mode === "erase") return null;
+    return A.mode;
+  }
+
+  function cellTap(sid, day) {
+    var cur = markOf(sid, day);
+    var ms = modeStatus();
+    var next = ms === undefined ? nextStatus(cur ? cur.status : null) : ms;
+    if (cur && cur.demo) { say("Это пример. Выключи «Пример», чтобы отмечать по-настоящему.", "info"); return; }
+    if (next === (cur ? cur.status : null)) return;
+    apply([{ sid: sid, day: day, status: next, note: cur ? cur.note : "" }]);
+  }
+
+  /* ---------- выборка / массовые ---------- */
+  function selIds() { return Object.keys(A.sel).filter(function (k) { return A.sel[k]; }); }
+  function bulkApply(status) {
+    var ids = selIds(), day = A.bulkDay || todayKey();
+    if (!ids.length) return;
+    if (A.demo) { say("Выключи «Пример» для настоящих отметок", "info"); return; }
+    apply(ids.map(function (sid) { return { sid: sid, day: day, status: status, note: "" }; }),
+      status ? ST[status].label : "Очищено");
+  }
+  function dayColumn(day, status) {
+    var rows = students().map(function (x) { return { sid: x.s.id, day: day, status: status, note: "" }; });
+    if (A.demo) { say("Выключи «Пример» для настоящих отметок", "info"); return; }
+    apply(rows, status ? ST[status].label + " · весь день" : "День очищен");
+  }
+  function markAllToday() {
+    var t = todayKey(), p = parts(t);
+    if (key(p.y, p.m, 1) !== A.month) { A.month = key(p.y, p.m, 1); load(); }
+    var rows = students().map(function (x) { return { sid: x.s.id, day: t, status: "present", note: "" }; });
+    if (!rows.length) { say("Нет учениц для отметки", "info"); return; }
+    if (A.demo) { say("Выключи «Пример» для настоящих отметок", "info"); return; }
+    apply(rows, "Все присутствовали сегодня");
+  }
+
+  /* ---------- экспорт ---------- */
+  function exportCSV() {
+    var rows = students(), days = visibleDays();
+    var head = ["Ученица", "Группа"].concat(days.map(function (d) { return parts(d).d; })).concat(["Присут.", "Уваж.", "Без прич.", "%"]);
+    var lines = [head.join(";")];
+    rows.forEach(function (x) {
+      var cells = days.map(function (d) {
+        var m = markOf(x.s.id, d);
+        return m ? ST[m.status].short : "";
+      });
+      lines.push([csv(x.s.name), csv(x.s.group || "")].concat(cells)
+        .concat([x.st.p, x.st.e, x.st.a, x.st.pct === null ? "" : x.st.pct + "%"]).join(";"));
+    });
+    var blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "посещение-" + A.month.slice(0, 7) + ".csv";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+    say("Файл скачан"); sfx("ok");
+  }
+  function csv(s) { s = String(s == null ? "" : s); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+
+  /* ---------- сохранённые виды ---------- */
+  function saveView(name) {
+    if (!name) return;
+    A.views = A.views.filter(function (v) { return v.name !== name; });
+    A.views.push({ name: name, q: A.q, group: A.group, sort: A.sort, density: A.density, mode: A.mode, weekends: A.weekends, percents: A.percents, archive: A.archive });
+    if (A.views.length > 12) A.views.shift();
+    save(); A.last = ""; paint(); say("Вид «" + name + "» сохранён"); sfx("ok");
+  }
+  function applyView(name) {
+    var v = A.views.find(function (x) { return x.name === name; });
+    if (!v) return;
+    ["q","group","sort","density","mode","weekends","percents","archive"].forEach(function (k) { A[k] = v[k]; });
+    save(); A.last = ""; paint(); say("Вид применён", "info"); sfx("tap");
+  }
+  function dropView(name) {
+    A.views = A.views.filter(function (v) { return v.name !== name; });
+    save(); A.last = ""; paint(); say("Вид удалён", "info");
+  }
+
+  /* ---------- порядок строк ---------- */
+  function moveRow(sid, dir) {
+    var ids = students().map(function (x) { return x.s.id; });
+    var i = ids.indexOf(sid), j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    ids.splice(j, 0, ids.splice(i, 1)[0]);
+    A.order = ids; A.sort = "manual"; save(); A.last = ""; paint(); sfx("tap");
+  }
+
+  /* ----------.drawer ---------- */
+  function openCell(sid, day) {
+    A.drawer = { type: "cell", sid: sid, day: day };
+    drawDrawer();
+  }
+  function openStudent(sid) {
+    A.drawer = { type: "student", sid: sid };
+    drawDrawer();
+  }
+  function closeDrawer() {
+    A.drawer = null;
+    try { if (typeof closeDrawer === "function") {} } catch (e) {}
+    try { window.closeDrawer(); } catch (e) {}
+  }
+  function drawDrawer() {
+    if (!A.drawer) return;
+    var st = (S().students || []).find(function (s) { return s.id === A.drawer.sid; });
+    var name = st ? st.name : "Ученица";
+    var html = "";
+
+    if (A.drawer.type === "cell") {
+      var day = A.drawer.day, m = A.marks[mk(A.drawer.sid, day)];
+      var cur = m ? m.status : "";
+      html =
+        '<button class="drawer-x" data-att="drawer-close">✕</button>' +
+        '<h3>' + E(name) + '</h3>' +
+        '<p class="drawer-note">' + E(human(day)) + " · " + WD[dow(day)] + '</p>' +
+        '<div class="att-pick">' +
+          ["present", "excused", "absent"].map(function (s) {
+            return '<button class="att-pb ' + s + (cur === s ? " on" : "") + '" data-att="drawer-set" data-s="' + s + '">' +
+              '<i>' + ST[s].glyph + '</i><span>' + ST[s].label + '</span></button>';
+          }).join("") +
+          '<button class="att-pb none' + (!cur ? " on" : "") + '" data-att="drawer-set" data-s=""><i>·</i><span>Не отмечено</span></button>' +
+        '</div>' +
+        '<label class="field" style="margin-top:14px">Заметка<textarea id="attNote" rows="3" maxlength="240" placeholder="Например: болела, справка">' + E(m ? m.note : "") + '</textarea></label>' +
+        '<div class="att-drow">' +
+          '<button class="btn primary" data-att="drawer-save">Сохранить</button>' +
+          (m ? '<button class="btn ghost" data-att="drawer-clear">Убрать отметку</button>' : "") +
+        '</div>' +
+        (m && m.at ? '<p class="att-meta">Отмечено ' + E(new Date(m.at).toLocaleString("ru-RU")) + '</p>' : "");
+    } else {
+      var days = visibleDays(), p = 0, e = 0, a = 0, list = [];
+      days.forEach(function (d) {
+        var mm = markOf(A.drawer.sid, d);
+        if (!mm) return;
+        if (mm.status === "present") p++; else if (mm.status === "excused") e++; else a++;
+        if (mm.status !== "present") list.push({ day: d, s: mm.status, note: mm.note });
+      });
+      var t = p + e + a;
+      html =
+        '<button class="drawer-x" data-att="drawer-close">✕</button>' +
+        '<h3>' + E(name) + '</h3>' +
+        '<p class="drawer-note">' + E(MN[parts(A.month).m - 1] + " " + parts(A.month).y) + (st && st.group ? " · " + E(st.group) : "") + '</p>' +
+        '<div class="att-sum">' +
+          '<div class="att-s present"><b>' + p + '</b><span>присутствовала</span></div>' +
+          '<div class="att-s excused"><b>' + e + '</b><span>уважительная</span></div>' +
+          '<div class="att-s absent"><b>' + a + '</b><span>без причины</span></div>' +
+          '<div class="att-s rate"><b>' + (t ? Math.round(p / t * 100) + "%" : "—") + '</b><span>посещаемость</span></div>' +
+        '</div>' +
+        (list.length
+          ? '<div class="att-abslist"><h4>Пропуски</h4>' + list.map(function (x) {
+              return '<button class="att-absrow ' + x.s + '" data-att="drawer-jump" data-day="' + x.day + '">' +
+                '<i>' + ST[x.s].glyph + '</i><span>' + parts(x.day).d + " " + MN[parts(x.day).m - 1].toLowerCase() + '</span>' +
+                (x.note ? '<small>' + E(x.note) + '</small>' : "") + '</button>';
+            }).join("") + '</div>'
+          : '<div class="empty-list" style="padding:16px;margin-top:14px">Пропусков в этом месяце нет.</div>') +
+        '<div class="att-drow" style="margin-top:16px">' +
+          '<button class="btn soft" data-att="student-all-present">Отметить весь месяц присутствием</button>' +
+          '<button class="btn ghost" data-att="student-clear">Очистить месяц</button>' +
+        '</div>';
+    }
+    try { openDrawer(html); } catch (e) {}
+  }
+
+  /* ---------- разметка ---------- */
+  function totals(rows) {
+    var p = 0, e = 0, a = 0, cells = 0;
+    var days = visibleDays();
+    rows.forEach(function (x) {
+      days.forEach(function (d) {
+        cells++;
+        var m = markOf(x.s.id, d);
+        if (!m) return;
+        if (m.status === "present") p++; else if (m.status === "excused") e++; else a++;
+      });
+    });
+    var t = p + e + a;
+    return { p: p, e: e, a: a, t: t, cells: cells, empty: cells - t, pct: t ? Math.round(p / t * 100) : null };
+  }
+
+  function toolbar(rows) {
+    var groups = {};
+    (S().students || []).forEach(function (s) { if (s.group) groups[s.group] = 1; });
+    var gk = Object.keys(groups).sort();
+    var p = parts(A.month);
+    var selN = selIds().length;
+
+    return '<div class="att-bar">' +
+      '<div class="att-month">' +
+        '<button class="att-nav" data-att="prev" title="Предыдущий месяц">‹</button>' +
+        '<b>' + MN[p.m - 1] + " " + p.y + '</b>' +
+        '<button class="att-nav" data-att="next" title="Следующий месяц">›</button>' +
+        '<button class="att-today" data-att="thismonth">текущий</button>' +
+      '</div>' +
+      '<input class="att-inp" data-att="q" placeholder="Поиск ученицы…" value="' + E(A.q) + '">' +
+      '<select class="att-sel" data-att="group"><option value="">Все группы</option>' +
+        gk.map(function (g) { return '<option value="' + E(g) + '"' + (A.group === g ? " selected" : "") + '>' + E(g) + '</option>'; }).join("") +
+      '</select>' +
+      '<select class="att-sel" data-att="sort">' +
+        [["name","По имени"],["group","По группе"],["pct","По посещаемости"],["absent","По пропускам"],["manual","Свой порядок"]]
+          .map(function (o) { return '<option value="' + o[0] + '"' + (A.sort === o[0] ? " selected" : "") + '>' + o[1] + '</option>'; }).join("") +
+      '</select>' +
+      '<select class="att-sel" data-att="density">' +
+        [["compact","Плотно"],["normal","Обычно"],["large","Крупно"]]
+          .map(function (o) { return '<option value="' + o[0] + '"' + (A.density === o[0] ? " selected" : "") + '>' + o[1] + '</option>'; }).join("") +
+      '</select>' +
+      '<select class="att-sel att-mode" data-att="mode">' +
+        [["cycle","Клик: по кругу"],["present","Кисть: присутствовала"],["excused","Кисть: уважительная"],["absent","Кисть: без причины"],["erase","Кисть: стереть"]]
+          .map(function (o) { return '<option value="' + o[0] + '"' + (A.mode === o[0] ? " selected" : "") + '>' + o[1] + '</option>'; }).join("") +
+      '</select>' +
+      '<label class="att-tg"><input type="checkbox" data-att="weekends"' + (A.weekends ? " checked" : "") + '><i></i><span>выходные</span></label>' +
+      '<label class="att-tg"><input type="checkbox" data-att="percents"' + (A.percents ? " checked" : "") + '><i></i><span>проценты</span></label>' +
+      '<label class="att-tg"><input type="checkbox" data-att="archive"' + (A.archive ? " checked" : "") + '><i></i><span>архив</span></label>' +
+      '<label class="att-tg demo"><input type="checkbox" data-att="demo"' + (A.demo ? " checked" : "") + '><i></i><span>пример</span></label>' +
+      '<button class="att-btn primary" data-att="alltoday">Все сегодня</button>' +
+      '<button class="att-btn" data-att="undo"' + (A.undo.length ? "" : " disabled") + '>Вернуть' + (A.undo.length ? " · " + A.undo.length : "") + '</button>' +
+      '<button class="att-btn" data-att="export">CSV</button>' +
+      '<button class="att-btn" data-att="refresh">Обновить</button>' +
+      '<button class="att-btn ic" data-att="sound" title="Звук">' + (A.sound ? "🔊" : "🔇") + '</button>' +
+      '<div class="att-views">' +
+        '<button class="att-btn" data-att="saveview">Сохранить вид</button>' +
+        A.views.map(function (v) {
+          return '<span class="att-view"><button data-att="applyview" data-n="' + E(v.name) + '">' + E(v.name) + '</button>' +
+            '<i data-att="dropview" data-n="' + E(v.name) + '" title="Удалить">✕</i></span>';
+        }).join("") +
+      '</div>' +
+      (selN ? '<span class="att-selcount">выбрано ' + selN + '</span>' : "") +
+    '</div>';
+  }
+
+  function legend(T) {
+    return '<div class="att-legend">' +
+      '<span class="att-lg present"><i>✓</i>присутствовала<b>' + T.p + '</b></span>' +
+      '<span class="att-lg excused"><i>~</i>уважительная<b>' + T.e + '</b></span>' +
+      '<span class="att-lg absent"><i>✕</i>без причины<b>' + T.a + '</b></span>' +
+      '<span class="att-lg empty"><i>·</i>не отмечено<b>' + T.empty + '</b></span>' +
+      '<span class="att-rate">посещаемость <b>' + (T.pct === null ? "—" : T.pct + "%") + '</b></span>' +
+      (A.demo ? '<span class="att-demoflag">пример — не сохраняется</span>' : "") +
+      (A.err ? '<span class="att-errflag">' + E(A.err) + '</span>' : "") +
+    '</div>';
+  }
+
+  function bulkbar() {
+    var n = selIds().length;
+    if (!n) return "";
+    return '<div class="att-bulk">' +
+      '<b>' + n + " " + pl(n, ["ученица", "ученицы", "учениц"]) + '</b>' +
+      '<input type="date" class="att-date" data-att="bulkday" value="' + E(A.bulkDay || todayKey()) + '">' +
+      '<button class="att-btn present" data-att="bulk" data-s="present">Присутствовали</button>' +
+      '<button class="att-btn excused" data-att="bulk" data-s="excused">Уважительная</button>' +
+      '<button class="att-btn absent" data-att="bulk" data-s="absent">Без причины</button>' +
+      '<button class="att-btn" data-att="bulk" data-s="">Очистить</button>' +
+      '<button class="att-btn" data-att="unsel">Снять выделение</button>' +
+    '</div>';
+  }
+
+  function grid(rows) {
+    if (!rows.length) {
+      return '<div class="empty-list att-none">Учениц не найдено. Измени поиск или фильтр группы.</div>';
+    }
+    var days = visibleDays(), t = todayKey();
+    var allSel = rows.every(function (x) { return A.sel[x.s.id]; });
+
+    var head = '<tr>' +
+      '<th class="att-nameh"><label class="att-ck"><input type="checkbox" data-att="selall"' + (allSel ? " checked" : "") + '></label><span>Ученица</span></th>' +
+      days.map(function (d) {
+        var w = dow(d), p = parts(d);
+        return '<th class="att-dayh' + (d === t ? " today" : "") + ((w === 0 || w === 6) ? " we" : "") + '">' +
+          '<button data-att="dayhead" data-day="' + d + '" title="Отметить весь день текущей кистью">' +
+          '<b>' + p.d + '</b><small>' + WD[w] + '</small></button></th>';
+      }).join("") +
+      '</tr>';
+
+    var body = rows.map(function (x, ri) {
+      var s = x.s, st = x.st;
+      return '<tr class="' + (A.sel[s.id] ? "sel" : "") + '" data-sid="' + s.id + '">' +
+        '<th class="att-name">' +
+          '<label class="att-ck"><input type="checkbox" data-att="selrow" data-sid="' + s.id + '"' + (A.sel[s.id] ? " checked" : "") + '></label>' +
+          '<span class="att-grip" data-att="grip" data-sid="' + s.id + '" title="Перетащи или ↑↓">⠿</span>' +
+          '<button class="att-who" data-att="student" data-sid="' + s.id + '">' +
+            '<span class="avatar sm">' + E(ini(s.name)) + '</span>' +
+            '<span class="att-wt"><b>' + E(s.name) + '</b>' +
+              (s.group ? '<small>' + E(s.group) + '</small>' : "") + '</span>' +
+          '</button>' +
+          (A.percents ? '<span class="att-pct' + (st.pct === null ? " na" : st.pct >= 85 ? " hi" : st.pct >= 60 ? " mid" : " lo") + '">' + (st.pct === null ? "—" : st.pct + "%") + '</span>' : "") +
+        '</th>' +
+        days.map(function (d) {
+          var m = markOf(s.id, d);
+          var cls = m ? m.status : "unset";
+          var foc = A.focus && A.focus.sid === s.id && A.focus.day === d;
+          return '<td class="att-td' + (d === t ? " today" : "") + '">' +
+            '<button class="att-cell ' + cls + (m && m.demo ? " demo" : "") + (foc ? " foc" : "") + '" ' +
+              'data-att="cell" data-sid="' + s.id + '" data-day="' + d + '" ' +
+              'aria-label="' + E(s.name + ", " + human(d) + ": " + (m ? ST[m.status].label : "не отмечено")) + '">' +
+              '<i>' + (m ? ST[m.status].glyph : "·") + '</i>' +
+              (m && m.note ? '<u></u>' : "") +
+            '</button></td>';
+        }).join("") +
+        '</tr>';
+    }).join("");
+
+    return '<div class="att-scroll" id="attScroll" tabindex="0">' +
+      '<table class="att-grid d-' + A.density + '"><thead>' + head + '</thead><tbody>' + body + '</tbody></table>' +
+    '</div>';
+  }
+
+  function paint() {
+    var host = document.getElementById("attRoot");
+    if (!host) return;
+    var rows = students(), T = totals(rows);
+    var html =
+      '<div class="att-page">' +
+        '<div class="page-head att-head"><div><h1>Посещение</h1>' +
+          '<p class="sub">Отмечай уроки цветом: зелёный — была, жёлтый — уважительная, красный — без причины.</p></div>' +
+          '<div class="att-headnum"><b>' + rows.length + '</b><span>' + pl(rows.length, ["ученица", "ученицы", "учениц"]) + '</span></div>' +
+        '</div>' +
+        toolbar(rows) + legend(T) + bulkbar() +
+        (A.loading ? '<div class="att-loading">Загружаю отметки…</div>' : "") +
+        grid(rows) +
+        '<p class="att-help">Клик по клетке — отметка. Зажми и веди мышью — отметит подряд. Правый клик или долгое нажатие — заметка. Клик по числу — весь день. Стрелки и 1 / 2 / 3 / 0 — с клавиатуры.</p>' +
+      '</div>';
+    if (html === A.last) return;
+    A.last = html;
+    var sc = document.getElementById("attScroll");
+    var sl = sc ? sc.scrollLeft : 0, stp = sc ? sc.scrollTop : 0;
+    host.innerHTML = html;
+    var sc2 = document.getElementById("attScroll");
+    if (sc2) { sc2.scrollLeft = sl; sc2.scrollTop = stp; }
+  }
+
+  function renderGrid() {
+    var main = document.getElementById("main") || document.querySelector("main");
+    if (!main) return;
+    if (!document.getElementById("attRoot")) {
+      main.innerHTML = '<div id="attRoot"></div>';
+      A.last = "";
+    }
+    if (!A.month) A.month = firstOfMonth();
+    if (!A.bulkDay) A.bulkDay = todayKey();
+    paint();
+    if (!A.loaded && !A.loading) load();
+  }
+
+  /* ---------- вкладка ---------- */
+  function injectTab() {
+    var tabs = document.getElementById("tabs") || document.querySelector(".tabs");
+    if (!tabs) return;
+    var btn = tabs.querySelector('[data-att="tab"]');
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.className = "tab";
+      btn.setAttribute("data-att", "tab");
+      btn.innerHTML = 'Посещение<span class="tab-badge att-badge" id="attBadge"></span>';
+      var all = tabs.querySelectorAll(".tab"), anchor = null;
+      for (var i = 0; i < all.length; i++) {
+        if (/сдач|заявк/i.test(all[i].textContent || "")) { anchor = all[i]; break; }
+      }
+      if (anchor && anchor.nextSibling) tabs.insertBefore(btn, anchor.nextSibling);
+      else tabs.appendChild(btn);
+    }
+    var on = isAtt();
+    btn.classList.toggle("active", on);
+    if (on) {
+      var others = tabs.querySelectorAll(".tab");
+      for (var j = 0; j < others.length; j++) {
+        if (others[j] !== btn) { others[j].classList.remove("active"); others[j].removeAttribute("aria-current"); }
+      }
+      btn.setAttribute("aria-current", "page");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
+    var badge = document.getElementById("attBadge");
+    if (badge) {
+      var t = todayKey(), n = 0;
+      (S().students || []).forEach(function (s) { if (!s.archived && !A.marks[mk(s.id, t)]) n++; });
+      var show = n > 0 && A.loaded && staff();
+      badge.textContent = show ? n : "";
+      badge.style.display = show ? "" : "none";
+    }
+  }
+
+  function goto() {
+    try { ui.view = "attendance"; } catch (e) {}
+    try { if (typeof renderHeader === "function") renderHeader(); } catch (e) {}
+    renderGrid(); injectTab(); attach();
+    try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) {}
+  }
+
+  /* ---------- realtime ---------- */
+  function attach() {
+    if (A.chan || !staff()) return;
+    try {
+      A.chan = client.channel("hifz-attendance-sync")
+        .on("postgres_changes", { event: "*", schema: "public", table: "hifz_attendance" }, function (p) {
+          var row = p.new && p.new.student_id ? p.new : p.old;
+          if (!row || !row.day) return;
+          if (row.day < A.month || row.day > monthEnd(A.month)) return;
+          var k = mk(row.student_id, row.day);
+          if (p.eventType === "DELETE") delete A.marks[k];
+          else A.marks[k] = { status: p.new.status, note: p.new.note || "", by: p.new.marked_by, at: p.new.marked_at };
+          if (isAtt()) { A.last = ""; paint(); }
+          injectTab();
+        }).subscribe();
+    } catch (e) {}
+  }
+
+  /* ---------- стили ---------- */
+  if (!document.getElementById("att-css")) {
+    var st = document.createElement("style");
+    st.id = "att-css";
+    st.textContent = [
+      ".att-page{--p:var(--green,#177a4c);--ps:var(--green-soft,#dcefe1);",
+      "  --e:var(--amber,#9c6a0d);--es:var(--amber-soft,#f6e8c6);",
+      "  --a:var(--red,#b03e2e);--as:var(--red-soft,#f6e0d9);--cell:34px}",
+      ".att-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:16px}",
+      ".att-headnum{text-align:right}",
+      ".att-headnum b{display:block;font-family:var(--font-display,serif);font-size:30px;line-height:1;color:var(--primary)}",
+      ".att-headnum span{font-size:11.5px;font-weight:700;color:var(--muted)}",
+      ".att-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px;border:1px solid var(--line);",
+      "  border-radius:var(--r-l,18px);background:var(--surface);box-shadow:var(--shadow-s);margin-bottom:12px}",
+      ".att-month{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:12px;background:var(--surface2);border:1px solid var(--line)}",
+      ".att-month b{font-family:var(--font-display,serif);font-size:14px;min-width:132px;text-align:center}",
+      ".att-nav{width:28px;height:28px;border-radius:8px;border:1px solid var(--line2);background:var(--surface);cursor:pointer;font-size:15px;line-height:1;color:var(--ink)}",
+      ".att-nav:hover{border-color:var(--primary);color:var(--primary)}",
+      ".att-today{border:0;background:transparent;color:var(--accent);cursor:pointer;font:inherit;font-weight:800;font-size:11px;padding:4px 6px;border-radius:7px}",
+      ".att-today:hover{background:var(--accent-soft)}",
+      ".att-inp,.att-sel,.att-date{font:inherit;font-size:12.5px;font-weight:600;padding:8px 11px;min-height:38px;",
+      "  border-radius:10px;border:1px solid var(--line2);background:var(--surface2);color:var(--ink)}",
+      ".att-inp{flex:1;min-width:150px}",
+      ".att-inp:focus,.att-sel:focus,.att-date:focus{outline:none;border-color:var(--primary);background:var(--surface)}",
+      ".att-sel{max-width:190px}",
+      ".att-mode{border-color:color-mix(in srgb,var(--accent) 40%,var(--line2));color:var(--accent);font-weight:800}",
+      ".att-tg{display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:11.5px;font-weight:700;color:var(--muted);",
+      "  border:1px solid var(--line2);background:var(--surface2);padding:7px 10px;border-radius:10px;white-space:nowrap}",
+      ".att-tg input{position:absolute;opacity:0;width:1px;height:1px;min-height:0}",
+      ".att-tg i{width:28px;height:16px;border-radius:8px;background:var(--line2);position:relative;transition:.18s;flex:none}",
+      ".att-tg i::after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:.18s}",
+      ".att-tg input:checked+i{background:var(--primary)}",
+      ".att-tg input:checked+i::after{transform:translateX(12px)}",
+      ".att-tg.demo input:checked+i{background:var(--accent)}",
+      ".att-btn{border:1px solid var(--line2);background:var(--surface);color:var(--ink);cursor:pointer;font:inherit;",
+      "  font-weight:700;font-size:12px;padding:8px 13px;min-height:38px;border-radius:10px;transition:.15s;white-space:nowrap}",
+      ".att-btn:hover:not(:disabled){border-color:var(--primary);color:var(--primary)}",
+      ".att-btn:disabled{opacity:.45;cursor:not-allowed}",
+      ".att-btn.primary{background:linear-gradient(160deg,var(--primary2,#148a63),var(--primary,#0e6b4e));color:#fff;border-color:transparent}",
+      ".att-btn.primary:hover{filter:brightness(1.07);color:#fff}",
+      ".att-btn.ic{padding:8px 10px}",
+      ".att-btn.present{border-color:color-mix(in srgb,var(--p) 40%,var(--line));color:var(--p);background:var(--ps)}",
+      ".att-btn.excused{border-color:color-mix(in srgb,var(--e) 40%,var(--line));color:var(--e);background:var(--es)}",
+      ".att-btn.absent{border-color:color-mix(in srgb,var(--a) 40%,var(--line));color:var(--a);background:var(--as)}",
+      ".att-views{display:flex;gap:6px;align-items:center;flex-wrap:wrap}",
+      ".att-view{display:inline-flex;align-items:center;border:1px solid var(--line2);border-radius:10px;overflow:hidden;background:var(--surface2)}",
+      ".att-view button{border:0;background:transparent;cursor:pointer;font:inherit;font-weight:700;font-size:11.5px;padding:7px 10px;color:var(--ink)}",
+      ".att-view button:hover{color:var(--primary)}",
+      ".att-view i{font-style:normal;cursor:pointer;padding:7px 8px;color:var(--faint);font-size:10px;border-left:1px solid var(--line)}",
+      ".att-view i:hover{color:var(--red)}",
+      ".att-selcount{font-size:11.5px;font-weight:800;color:var(--accent)}",
+      ".att-legend{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}",
+      ".att-lg{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:var(--surface)}",
+      ".att-lg i{font-style:normal;width:17px;height:17px;border-radius:6px;display:grid;place-items:center;font-size:10px;font-weight:800;color:#fff}",
+      ".att-lg b{font-family:var(--font-display,serif);font-size:13px}",
+      ".att-lg.present{color:var(--p)} .att-lg.present i{background:var(--p)}",
+      ".att-lg.excused{color:var(--e)} .att-lg.excused i{background:var(--e)}",
+      ".att-lg.absent{color:var(--a)} .att-lg.absent i{background:var(--a)}",
+      ".att-lg.empty{color:var(--muted)} .att-lg.empty i{background:var(--line2);color:var(--surface)}",
+      ".att-rate{margin-left:auto;font-size:11.5px;font-weight:700;color:var(--muted)}",
+      ".att-rate b{font-family:var(--font-display,serif);font-size:16px;color:var(--primary);margin-left:5px}",
+      ".att-demoflag{font-size:11px;font-weight:800;color:var(--accent);background:var(--accent-soft);padding:5px 10px;border-radius:999px}",
+      ".att-errflag{font-size:11px;font-weight:700;color:var(--red);background:var(--red-soft);padding:5px 10px;border-radius:999px}",
+      ".att-bulk{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;margin-bottom:12px;",
+      "  border:1px solid color-mix(in srgb,var(--accent) 34%,var(--line));border-radius:14px;background:var(--accent-soft)}",
+      ".att-bulk>b{font-size:12.5px;font-weight:800;color:var(--accent)}",
+      ".att-loading{font-size:12px;font-weight:700;color:var(--muted);margin-bottom:8px}",
+      ".att-none{padding:26px;text-align:center}",
+      ".att-scroll{overflow:auto;max-height:min(62vh,620px);border:1px solid var(--line);border-radius:var(--r-l,18px);",
+      "  background:var(--surface);box-shadow:var(--shadow-s);contain:layout paint}",
+      ".att-scroll{scrollbar-width:thin;scrollbar-color:var(--line2) var(--surface2)}",
+      ".att-scroll::-webkit-scrollbar{width:12px;height:12px}",
+      ".att-scroll::-webkit-scrollbar-track{background:var(--surface2)}",
+      ".att-scroll::-webkit-scrollbar-thumb{background:var(--line2);border-radius:9px;border:3px solid var(--surface2)}",
+      ".att-scroll::-webkit-scrollbar-thumb:hover{background:var(--accent)}",
+      ".att-scroll::-webkit-scrollbar-corner{background:var(--surface2)}",
+      ".att-scroll:focus{outline:none}",
+      ".att-grid{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%}",
+      ".att-grid.d-compact{--cell:26px}.att-grid.d-normal{--cell:34px}.att-grid.d-large{--cell:44px}",
+      ".att-grid thead th{position:sticky;top:0;z-index:3;background:var(--surface2);border-bottom:1px solid var(--line2);padding:0}",
+      ".att-grid .att-nameh{left:0;z-index:5;min-width:250px;max-width:250px;text-align:left;padding:8px 12px;",
+      "  display:flex;align-items:center;gap:9px;font-size:11px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);border-right:1px solid var(--line2)}",
+      ".att-dayh{min-width:var(--cell);width:var(--cell)}",
+      ".att-dayh button{width:100%;border:0;background:transparent;cursor:pointer;padding:6px 2px;display:flex;flex-direction:column;align-items:center;gap:1px;color:var(--muted)}",
+      ".att-dayh b{font-size:12px;font-weight:800;color:var(--ink);line-height:1}",
+      ".att-dayh small{font-size:9px;font-weight:700;line-height:1}",
+      ".att-dayh.we{background:color-mix(in srgb,var(--surface3) 70%,var(--surface2))}",
+      ".att-dayh.we small{color:var(--accent)}",
+      ".att-dayh.today{background:var(--accent-soft);box-shadow:inset 0 -2px 0 var(--accent)}",
+      ".att-dayh.today b{color:var(--accent)}",
+      ".att-dayh button:hover{background:var(--primary-soft)}",
+      ".att-grid tbody tr.sel{background:color-mix(in srgb,var(--accent) 7%,var(--surface))}",
+      ".att-name{position:sticky;left:0;z-index:2;background:var(--surface);border-right:1px solid var(--line2);",
+      "  border-bottom:1px solid var(--line);min-width:250px;max-width:250px;padding:5px 10px;text-align:left}",
+      ".att-grid tbody tr.sel .att-name{background:color-mix(in srgb,var(--accent) 9%,var(--surface))}",
+      ".att-name{display:flex;align-items:center;gap:7px}",
+      ".att-ck input{width:15px;height:15px;min-height:0;accent-color:var(--primary);cursor:pointer}",
+      ".att-grip{cursor:grab;color:var(--faint);font-size:12px;user-select:none;flex:none}",
+      ".att-grip:hover{color:var(--accent)}",
+      ".att-who{flex:1;min-width:0;display:flex;align-items:center;gap:8px;border:0;background:transparent;cursor:pointer;font:inherit;text-align:left;padding:2px 0}",
+      ".att-wt{min-width:0}",
+      ".att-wt b{display:block;font-size:12.5px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}",
+      ".att-wt small{display:block;font-size:10px;font-weight:600;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".att-who:hover .att-wt b{color:var(--primary)}",
+      ".att-pct{font-family:var(--font-display,serif);font-size:12.5px;flex:none;padding:2px 7px;border-radius:8px;background:var(--surface2);color:var(--muted)}",
+      ".att-pct.hi{color:var(--p);background:var(--ps)}.att-pct.mid{color:var(--e);background:var(--es)}",
+      ".att-pct.lo{color:var(--a);background:var(--as)}.att-pct.na{color:var(--faint)}",
+      ".att-td{padding:2px;border-bottom:1px solid var(--line);text-align:center;background:var(--surface)}",
+      ".att-td.today{background:color-mix(in srgb,var(--accent) 7%,var(--surface))}",
+      ".att-cell{width:calc(var(--cell) - 6px);height:calc(var(--cell) - 6px);min-height:22px;border-radius:8px;cursor:pointer;",
+      "  border:1px solid var(--line2);background:var(--surface2);color:var(--faint);position:relative;",
+      "  display:inline-grid;place-items:center;font:inherit;transition:transform .12s,background .14s,border-color .14s}",
+      ".att-cell i{font-style:normal;font-size:calc(var(--cell) * .36);font-weight:800;line-height:1}",
+      ".att-cell:hover{transform:scale(1.12);border-color:var(--accent);z-index:1}",
+      ".att-cell.present{background:var(--p);border-color:var(--p);color:#fff}",
+      ".att-cell.excused{background:var(--e);border-color:var(--e);color:#fff}",
+      ".att-cell.absent{background:var(--a);border-color:var(--a);color:#fff}",
+      ".att-cell.unset i{opacity:.5}",
+      ".att-cell.demo{opacity:.55;border-style:dashed}",
+      ".att-cell.foc{box-shadow:0 0 0 2px var(--accent);z-index:2}",
+      ".att-cell u{position:absolute;right:1px;bottom:1px;width:4px;height:4px;border-radius:50%;background:#fff;opacity:.9}",
+      ".att-help{margin-top:12px;font-size:11.5px;font-weight:600;line-height:1.6;color:var(--muted)}",
+      ".att-pick{display:flex;flex-direction:column;gap:7px;margin-top:8px}",
+      ".att-pb{display:flex;align-items:center;gap:10px;padding:11px 13px;border-radius:12px;cursor:pointer;font:inherit;",
+      "  font-weight:700;font-size:13px;border:1px solid var(--line2);background:var(--surface2);color:var(--ink);text-align:left;transition:.14s}",
+      ".att-pb i{font-style:normal;width:24px;height:24px;border-radius:8px;display:grid;place-items:center;font-size:12px;font-weight:800;background:var(--line2);color:var(--surface);flex:none}",
+      ".att-pb.present i{background:var(--green,#177a4c);color:#fff}",
+      ".att-pb.excused i{background:var(--amber,#9c6a0d);color:#fff}",
+      ".att-pb.absent i{background:var(--red,#b03e2e);color:#fff}",
+      ".att-pb:hover{border-color:var(--primary)}",
+      ".att-pb.on{border-color:var(--primary);background:var(--primary-soft);box-shadow:inset 0 0 0 1px var(--primary)}",
+      ".att-drow{display:flex;gap:9px;margin-top:14px;flex-wrap:wrap}",
+      ".att-drow .btn{flex:1;min-width:140px}",
+      ".att-meta{margin-top:11px;font-size:11px;font-weight:600;color:var(--faint)}",
+      ".att-sum{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px}",
+      ".att-s{padding:11px 13px;border-radius:12px;background:var(--surface2);border:1px solid var(--line)}",
+      ".att-s b{display:block;font-family:var(--font-display,serif);font-size:22px;line-height:1.1}",
+      ".att-s span{display:block;font-size:10.5px;font-weight:700;color:var(--muted);margin-top:2px}",
+      ".att-s.present b{color:var(--green,#177a4c)}.att-s.excused b{color:var(--amber,#9c6a0d)}",
+      ".att-s.absent b{color:var(--red,#b03e2e)}.att-s.rate b{color:var(--primary)}",
+      ".att-abslist{margin-top:16px}",
+      ".att-abslist h4{font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin-bottom:8px}",
+      ".att-absrow{display:flex;align-items:center;gap:9px;width:100%;padding:8px 10px;border-radius:10px;cursor:pointer;",
+      "  border:1px solid var(--line);background:var(--surface2);font:inherit;text-align:left;margin-bottom:5px}",
+      ".att-absrow i{font-style:normal;width:19px;height:19px;border-radius:6px;display:grid;place-items:center;font-size:10px;font-weight:800;color:#fff;flex:none}",
+      ".att-absrow.excused i{background:var(--amber,#9c6a0d)}.att-absrow.absent i{background:var(--red,#b03e2e)}",
+      ".att-absrow span{font-size:12px;font-weight:700}",
+      ".att-absrow small{font-size:10.5px;color:var(--muted);margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%}",
+      ".att-absrow:hover{border-color:var(--primary)}",
+      ".att-badge{background:var(--accent)}",
+      "@media(max-width:760px){",
+      "  .att-grid .att-nameh,.att-name{min-width:180px;max-width:180px}",
+      "  .att-wt small{display:none}.att-grip{display:none}",
+      "  .att-scroll{max-height:56vh}.att-sel{max-width:none;flex:1}",
+      "  .att-rate{margin-left:0}.att-headnum{display:none}",
+      "}",
+      "@media(prefers-reduced-motion:reduce){.att-cell,.att-tg i,.att-tg i::after{transition:none}}"
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  /* ---------- события ---------- */
+  document.addEventListener("click", async function (e) {
+    var t = e.target.closest("[data-att]");
+    if (!t) return;
+    var a = t.dataset.att;
+    if (["q","group","sort","density","mode","weekends","percents","archive","demo","selall","selrow","bulkday"].indexOf(a) >= 0) return;
+    e.preventDefault(); e.stopPropagation();
+
+    if (a === "tab") { goto(); return; }
+    if (a === "prev" || a === "next") { A.month = shiftMonth(A.month, a === "prev" ? -1 : 1); A.loaded = false; A.last = ""; load(); sfx("tap"); return; }
+    if (a === "thismonth") { A.month = firstOfMonth(); A.loaded = false; A.last = ""; load(); sfx("tap"); return; }
+    if (a === "refresh") { A.loaded = false; load(); sfx("tap"); return; }
+    if (a === "sound") { A.sound = !A.sound; save(); if (A.sound) sfx("tap"); A.last = ""; paint(); return; }
+    if (a === "export") { exportCSV(); return; }
+    if (a === "undo") { await undo(); return; }
+    if (a === "alltoday") { markAllToday(); return; }
+    if (a === "cell") { cellTap(t.dataset.sid, t.dataset.day); A.focus = { sid: t.dataset.sid, day: t.dataset.day }; return; }
+    if (a === "dayhead") {
+      var ms = modeStatus();
+      dayColumn(t.dataset.day, ms === undefined ? "present" : ms);
+      return;
+    }
+    if (a === "student") { openStudent(t.dataset.sid); return; }
+    if (a === "grip") { moveRow(t.dataset.sid, e.shiftKey ? 1 : -1); return; }
+    if (a === "bulk") { bulkApply(t.dataset.s || null); return; }
+    if (a === "unsel") { A.sel = {}; A.last = ""; paint(); return; }
+    if (a === "saveview") {
+      var n = prompt("Название вида:", "Мой вид");
+      if (n) saveView(n.trim());
+      return;
+    }
+    if (a === "applyview") { applyView(t.dataset.n); return; }
+    if (a === "dropview") { dropView(t.dataset.n); return; }
+    if (a === "drawer-close") { A.drawer = null; closeDrawer(); return; }
+    if (a === "drawer-set") {
+      if (!A.drawer) return;
+      var note = (document.getElementById("attNote") || {}).value || "";
+      await apply([{ sid: A.drawer.sid, day: A.drawer.day, status: t.dataset.s || null, note: note }]);
+      drawDrawer(); return;
+    }
+    if (a === "drawer-save") {
+      if (!A.drawer) return;
+      var m2 = A.marks[mk(A.drawer.sid, A.drawer.day)];
+      var nt = (document.getElementById("attNote") || {}).value || "";
+      if (!m2) { say("Сначала выбери статус", "info"); return; }
+      await apply([{ sid: A.drawer.sid, day: A.drawer.day, status: m2.status, note: nt }]);
+      drawDrawer(); return;
+    }
+    if (a === "drawer-clear") {
+      if (!A.drawer) return;
+      await apply([{ sid: A.drawer.sid, day: A.drawer.day, status: null }]);
+      drawDrawer(); return;
+    }
+    if (a === "drawer-jump") { openCell(A.drawer.sid, t.dataset.day); return; }
+    if (a === "student-all-present") {
+      var sid = A.drawer.sid;
+      await apply(visibleDays().map(function (d) { return { sid: sid, day: d, status: "present", note: "" }; }), "Месяц отмечен");
+      drawDrawer(); return;
+    }
+    if (a === "student-clear") {
+      var sid2 = A.drawer.sid;
+      await apply(visibleDays().map(function (d) { return { sid: sid2, day: d, status: null }; }), "Месяц очищен");
+      drawDrawer(); return;
+    }
+  }, true);
+
+  document.addEventListener("input", function (e) {
+    var el = e.target;
+    if (!el.dataset || !el.dataset.att) return;
+    if (el.dataset.att === "q") { A.q = el.value; save(); A.last = ""; paint(); }
+  }, true);
+
+  document.addEventListener("change", function (e) {
+    var el = e.target;
+    if (!el.dataset || !el.dataset.att) return;
+    var a = el.dataset.att;
+    if (a === "q") return;
+    if (a === "selall") {
+      var on = el.checked;
+      students().forEach(function (x) { A.sel[x.s.id] = on; });
+      A.last = ""; paint(); return;
+    }
+    if (a === "selrow") { A.sel[el.dataset.sid] = el.checked; A.last = ""; paint(); return; }
+    if (a === "bulkday") { A.bulkDay = el.value; return; }
+    if (a === "weekends" || a === "percents" || a === "archive" || a === "demo") { A[a] = el.checked; save(); A.last = ""; paint(); sfx("tap"); return; }
+    if (a === "group" || a === "sort" || a === "density" || a === "mode") { A[a] = el.value; save(); A.last = ""; paint(); sfx("tap"); return; }
+  }, true);
+
+  /* кисть мышью */
+  document.addEventListener("pointerdown", function (e) {
+    var c = e.target.closest && e.target.closest('[data-att="cell"]');
+    if (!c || e.pointerType !== "mouse" || e.button !== 0) return;
+    if (A.mode === "cycle") return;
+    A.drag = { status: modeStatus(), done: {} };
+  }, true);
+  document.addEventListener("pointerover", function (e) {
+    if (!A.drag) return;
+    var c = e.target.closest && e.target.closest('[data-att="cell"]');
+    if (!c) return;
+    var sid = c.dataset.sid, day = c.dataset.day, k = mk(sid, day);
+    if (A.drag.done[k]) return;
+    A.drag.done[k] = 1;
+    var cur = markOf(sid, day);
+    if (cur && cur.demo) return;
+    if ((cur ? cur.status : null) === A.drag.status) return;
+    apply([{ sid: sid, day: day, status: A.drag.status, note: cur ? cur.note : "" }]);
+  }, true);
+  document.addEventListener("pointerup", function () { A.drag = null; }, true);
+  document.addEventListener("pointercancel", function () { A.drag = null; }, true);
+
+  /* контекст / долгое нажатие → заметка */
+  document.addEventListener("contextmenu", function (e) {
+    var c = e.target.closest && e.target.closest('[data-att="cell"]');
+    if (!c) return;
+    e.preventDefault(); e.stopPropagation();
+    openCell(c.dataset.sid, c.dataset.day);
+  }, true);
+  var lp = null;
+  document.addEventListener("touchstart", function (e) {
+    var c = e.target.closest && e.target.closest('[data-att="cell"]');
+    if (!c) return;
+    lp = setTimeout(function () { openCell(c.dataset.sid, c.dataset.day); lp = null; }, 520);
+  }, { capture: true, passive: true });
+  document.addEventListener("touchend", function () { if (lp) { clearTimeout(lp); lp = null; } }, true);
+  document.addEventListener("touchmove", function () { if (lp) { clearTimeout(lp); lp = null; } }, { capture: true, passive: true });
+
+  /* клавиатура */
+  document.addEventListener("keydown", function (e) {
+    if (!isAtt()) return;
+    var tag = (document.activeElement && document.activeElement.tagName) || "";
+    if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+    var rows = students(), days = visibleDays();
+    if (!rows.length || !days.length) return;
+    if (!A.focus) {
+      if (["ArrowRight","ArrowLeft","ArrowUp","ArrowDown"].indexOf(e.key) < 0) return;
+      A.focus = { sid: rows[0].s.id, day: days[0] };
+      A.last = ""; paint(); e.preventDefault(); return;
+    }
+    var ri = rows.findIndex(function (x) { return x.s.id === A.focus.sid; });
+    var di = days.indexOf(A.focus.day);
+    if (ri < 0) ri = 0; if (di < 0) di = 0;
+    var moved = false;
+    if (e.key === "ArrowRight") { di = Math.min(days.length - 1, di + 1); moved = true; }
+    else if (e.key === "ArrowLeft") { di = Math.max(0, di - 1); moved = true; }
+    else if (e.key === "ArrowDown") { ri = Math.min(rows.length - 1, ri + 1); moved = true; }
+    else if (e.key === "ArrowUp") { ri = Math.max(0, ri - 1); moved = true; }
+    else if (e.key === "1") { apply([{ sid: A.focus.sid, day: A.focus.day, status: "present" }]); e.preventDefault(); return; }
+    else if (e.key === "2") { apply([{ sid: A.focus.sid, day: A.focus.day, status: "excused" }]); e.preventDefault(); return; }
+    else if (e.key === "3") { apply([{ sid: A.focus.sid, day: A.focus.day, status: "absent" }]); e.preventDefault(); return; }
+    else if (e.key === "0" || e.key === "Backspace" || e.key === "Delete") { apply([{ sid: A.focus.sid, day: A.focus.day, status: null }]); e.preventDefault(); return; }
+    else if (e.key === "Enter") { openCell(A.focus.sid, A.focus.day); e.preventDefault(); return; }
+    if (!moved) return;
+    e.preventDefault();
+    A.focus = { sid: rows[ri].s.id, day: days[di] };
+    A.last = ""; paint();
+    var el = document.querySelector('.att-cell[data-sid="' + A.focus.sid + '"][data-day="' + A.focus.day + '"]');
+    if (el && el.scrollIntoView) try { el.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (x) {}
+  }, true);
+
+  /* перетаскивание строк */
+  var dragSid = null;
+  document.addEventListener("dragstart", function (e) {
+    var g = e.target.closest && e.target.closest('[data-att="grip"]');
+    if (!g) return;
+    dragSid = g.dataset.sid;
+    try { e.dataTransfer.setData("text/plain", dragSid); e.dataTransfer.effectAllowed = "move"; } catch (x) {}
+  }, true);
+  document.addEventListener("dragover", function (e) {
+    if (!dragSid) return;
+    if (e.target.closest && e.target.closest(".att-name")) e.preventDefault();
+  }, true);
+  document.addEventListener("drop", function (e) {
+    if (!dragSid) return;
+    var th = e.target.closest && e.target.closest("tr[data-sid]");
+    if (!th) { dragSid = null; return; }
+    e.preventDefault();
+    var ids = students().map(function (x) { return x.s.id; });
+    var from = ids.indexOf(dragSid), to = ids.indexOf(th.dataset.sid);
+    if (from >= 0 && to >= 0 && from !== to) {
+      ids.splice(to, 0, ids.splice(from, 1)[0]);
+      A.order = ids; A.sort = "manual"; save(); A.last = ""; paint(); sfx("tap");
+    }
+    dragSid = null;
+  }, true);
+  document.addEventListener("dragend", function () { dragSid = null; }, true);
+  setTimeout(function () {
+    var grips = document.querySelectorAll('[data-att="grip"]');
+    for (var i = 0; i < grips.length; i++) grips[i].setAttribute("draggable", "true");
+  }, 1500);
+
+  /* ---------- интеграция ---------- */
+  function hook(name, fn) {
+    var f = window[name];
+    if (typeof f !== "function" || f.__attWrapped) return;
+    var w = function () {
+      if (isAtt() && name === "renderView") { renderGrid(); injectTab(); return; }
+      var r = f.apply(this, arguments);
+      injectTab();
+      if (isAtt()) renderGrid();
+      return r;
+    };
+    w.__attWrapped = true;
+    window[name] = w;
+  }
+  hook("renderView");
+  hook("renderHeader");
+  hook("renderAll");
+
+  restore();
+  A.month = firstOfMonth();
+  A.bulkDay = todayKey();
+
+  window.HifzAttendance = {
+    open: goto,
+    refresh: load,
+    state: A
+  };
+
+  var tries = 0;
+  var boot = setInterval(function () {
+    tries++;
+    if (staff() && (document.getElementById("tabs") || document.querySelector(".tabs"))) {
+      clearInterval(boot);
+      injectTab(); attach(); load();
+    }
+    if (tries > 90) clearInterval(boot);
+  }, 500);
+  setTimeout(function () { injectTab(); }, 1400);
+})();
+   </script>
 </body>
    </html>
