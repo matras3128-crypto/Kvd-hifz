@@ -12317,5 +12317,78 @@ initCloud();
   setTimeout(function () { injectTab(); }, 1400);
 })();
    </script>
+   <script>
+/* ==========================================================
+   TIDY · скрыть лишнее, закрыть посещение ученицам
+   Вставить перед </body>, после остальных блоков.
+   Оператор продолжает работать, но ничего не рисует.
+   ========================================================== */
+(function () {
+  if (window.__hifzTidy) return;
+  window.__hifzTidy = true;
+
+  function mem() { try { return typeof member !== "undefined" ? member : null; } catch (e) { return null; } }
+  function staff() { try { return typeof isStaff === "function" && isStaff(); } catch (e) { return false; } }
+
+  function flag() {
+    var m = mem();
+    if (!m) { document.body.classList.remove("no-staff"); return; }
+    var s = staff();
+    document.body.classList.toggle("no-staff", !s);
+    if (!s) {
+      try {
+        if (ui.view === "attendance") { ui.view = "today"; if (typeof renderView === "function") renderView(); }
+      } catch (e) {}
+    }
+  }
+
+  if (!document.getElementById("tidy-css")) {
+    var st = document.createElement("style");
+    st.id = "tidy-css";
+    st.textContent = [
+      /* полоски над полем ввода в чате: оператор работает молча */
+      "#rcBox,#opBox{display:none!important;height:0!important;margin:0!important;padding:0!important;overflow:hidden!important}",
+      /* ученицам посещение недоступно */
+      ".no-staff [data-att='tab']{display:none!important}",
+      ".no-staff #attRoot{display:none!important}",
+      ".no-staff .att-badge{display:none!important}"
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  ["renderView", "renderAll", "renderHeader", "renderChat", "go"].forEach(function (n) {
+    var f = window[n];
+    if (typeof f !== "function" || f.__tidyWrapped) return;
+    var w = function () {
+      var r = f.apply(this, arguments);
+      setTimeout(flag, 30);
+      return r;
+    };
+    w.__tidyWrapped = true;
+    window[n] = w;
+  });
+
+  if (window.HifzAttendance && window.HifzAttendance.open) {
+    var _open = window.HifzAttendance.open;
+    window.HifzAttendance.open = function () {
+      if (!staff()) return;
+      return _open.apply(this, arguments);
+    };
+  }
+
+  var tries = 0;
+  var boot = setInterval(function () {
+    tries++;
+    if (mem()) { clearInterval(boot); flag(); }
+    if (tries > 90) clearInterval(boot);
+  }, 500);
+
+  window.addEventListener("load", flag);
+  setTimeout(flag, 800);
+  setTimeout(flag, 2000);
+
+  window.HifzTidy = { refresh: flag };
+})();
+   </script>
 </body>
    </html>
