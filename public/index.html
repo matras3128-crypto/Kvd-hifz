@@ -12390,5 +12390,509 @@ initCloud();
   window.HifzTidy = { refresh: flag };
 })();
    </script>
+   <script>
+/* ==========================================================
+   ЗНАЧКИ · выдача владельцем, показ в профиле и рядом с именем
+   Вставить перед </body>
+   ========================================================== */
+(function () {
+  if (window.__hifzBadges) return;
+  window.__hifzBadges = true;
+
+  var B = {
+    cfg: { bronze: "/badge-bronze.png", silver: "/badge-silver.png", gold: "/badge-gold.png" },
+    badges: {}, members: [], log: [], loaded: false, busy: false,
+    drawer: null, q: "", filter: "", paths: false, last: "", note: "", chan: null
+  };
+
+  var T = {
+    bronze: { name: "Бронза", full: "Бронзовый значок", glyph: "III" },
+    silver: { name: "Серебро", full: "Серебряный значок", glyph: "II" },
+    gold:   { name: "Золото", full: "Золотой значок", glyph: "I" }
+  };
+  var ORDER = ["bronze", "silver", "gold"];
+
+  function E(s) { try { return esc(s); } catch (e) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); } }
+  function ini(s) { try { return initials(s); } catch (e) { return String(s || "?").slice(0, 2).toUpperCase(); } }
+  function own() { try { return typeof isOwner === "function" && isOwner(); } catch (e) { return false; } }
+  function me() { try { return typeof member !== "undefined" ? member : null; } catch (e) { return null; } }
+  function say(m, t) { try { toast(m, { type: t || "success" }); } catch (e) {} }
+  function norm(s) { return String(s || "").toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim(); }
+  function errText(e) {
+    var s = String((e && e.message) || e || "");
+    if (/FORBIDDEN/.test(s)) return "Выдавать значки может только владелец";
+    if (/BAD_TIER/.test(s)) return "Уровень: бронза, серебро или золото";
+    if (/NO_MEMBER/.test(s)) return "Участник не найден";
+    try { return humanError(e); } catch (x) { return s; }
+  }
+  function when(ts) { try { return new Date(ts).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }); } catch (e) { return ""; } }
+
+  async function load() {
+    try {
+      var r = await rpc("hifz_badge_state");
+      if (r.error) throw r.error;
+      var d = r.data || {};
+      B.cfg = Object.assign(B.cfg, d.config || {});
+      B.members = d.members || [];
+      B.log = d.log || [];
+      var map = {};
+      (d.badges || []).forEach(function (b) { map[b.user_id] = b; });
+      B.badges = map;
+      B.loaded = true;
+    } catch (e) { B.loaded = true; }
+  }
+
+  function memberOf(uid) { return B.members.find(function (m) { return m.user_id === uid; }) || null; }
+  function byName(name) {
+    var n = norm(name);
+    if (!n) return null;
+    var hit = B.members.filter(function (m) { return norm(m.name) === n; });
+    if (hit.length === 1) return hit[0];
+    hit = B.members.filter(function (m) { return norm(m.name) && n.indexOf(norm(m.name)) === 0; });
+    return hit.length === 1 ? hit[0] : null;
+  }
+  function tierOf(uid) { var b = B.badges[uid]; return b ? b.tier : null; }
+  function srcOf(tier) { return B.cfg[tier] || ""; }
+
+  /* ---------- изображение с запасным вариантом ---------- */
+  function wire(root) {
+    var imgs = (root || document).querySelectorAll("img[data-bdg-img]");
+    for (var i = 0; i < imgs.length; i++) {
+      (function (img) {
+        if (img.__bdgWired) return;
+        img.__bdgWired = true;
+        img.addEventListener("error", function () {
+          var ring = img.parentNode;
+          if (!ring) return;
+          var tier = img.getAttribute("data-tier") || "bronze";
+          ring.innerHTML = '<span class="bdg-fb">' + T[tier].glyph + '</span>';
+          ring.classList.add("noimg");
+        });
+      })(imgs[i]);
+    }
+  }
+
+  function ringHTML(tier, size) {
+    var src = srcOf(tier);
+    return '<span class="bdg-ring ' + size + ' t-' + tier + '">' +
+      (src ? '<img data-bdg-img data-tier="' + tier + '" src="' + E(src) + '" alt="">' : '<span class="bdg-fb">' + T[tier].glyph + '</span>') +
+      '</span>';
+  }
+
+  function chipHTML(uid, withLabel) {
+    var t = tierOf(uid);
+    if (!t) return "";
+    var m = memberOf(uid);
+    return '<span class="bdg t-' + t + '" data-bdg="profile" data-uid="' + E(uid) + '" title="' + E(T[t].full + (m ? " · " + m.name : "")) + '">' +
+      ringHTML(t, "sm") + (withLabel ? '<span class="bdg-lbl">' + T[t].name + '</span>' : "") + '</span>';
+  }
+
+  /* ---------- профиль ---------- */
+  function openProfile(uid) {
+    B.drawer = { type: "profile", uid: uid };
+    B.note = (B.badges[uid] && B.badges[uid].note) || "";
+    draw();
+  }
+  function openRoster() {
+    B.drawer = { type: "roster" };
+    draw();
+    load().then(draw);
+  }
+  function close() {
+    B.drawer = null;
+    try { window.closeDrawer(); } catch (e) {}
+  }
+
+  function profileHTML(uid) {
+    var m = memberOf(uid);
+    var b = B.badges[uid];
+    var t = b ? b.tier : null;
+    var name = m ? (m.name || m.email) : "Участник";
+    var role = m ? (m.role === "owner" ? "Владелец" : m.role === "teacher" ? "Учитель" : "Ученица") : "";
+
+    return '<button class="drawer-x" data-bdg="close">✕</button>' +
+      '<div class="bdg-hero ' + (t ? "t-" + t : "none") + '">' +
+        (t ? ringHTML(t, "xl") : '<span class="bdg-ring xl none"><span class="bdg-fb">·</span></span>') +
+        '<h3>' + E(name) + '</h3>' +
+        '<p class="bdg-role">' + E(role) + (m && m.email ? " · " + E(m.email) : "") + '</p>' +
+        (t
+          ? '<div class="bdg-tiername">' + T[t].full + '</div>' +
+            (b.note ? '<p class="bdg-note">' + E(b.note) + '</p>' : "") +
+            '<p class="bdg-date">Выдан ' + E(when(b.granted_at)) + '</p>'
+          : '<p class="bdg-note">Значок пока не выдан.</p>') +
+      '</div>' +
+      (own()
+        ? '<div class="bdg-admin">' +
+            '<h4>Выдать значок</h4>' +
+            '<div class="bdg-tiers">' + ORDER.map(function (x) {
+              return '<button class="bdg-tier t-' + x + (t === x ? " on" : "") + '" data-bdg="grant" data-uid="' + E(uid) + '" data-tier="' + x + '"' + (B.busy ? " disabled" : "") + '>' +
+                ringHTML(x, "md") + '<span>' + T[x].name + '</span></button>';
+            }).join("") + '</div>' +
+            '<label class="field" style="margin-top:12px">За что<textarea data-bdg="note" rows="2" maxlength="200" placeholder="Например: за 30 страниц наизусть">' + E(B.note) + '</textarea></label>' +
+            '<div class="bdg-row">' +
+              '<button class="btn soft" data-bdg="savenote" data-uid="' + E(uid) + '"' + (t ? "" : " disabled") + '>Сохранить подпись</button>' +
+              (t ? '<button class="btn ghost" data-bdg="revoke" data-uid="' + E(uid) + '">Снять значок</button>' : "") +
+            '</div>' +
+          '</div>'
+        : "");
+  }
+
+  function rosterHTML() {
+    var list = B.members.slice();
+    if (B.filter === "none") list = list.filter(function (m) { return !tierOf(m.user_id); });
+    else if (B.filter) list = list.filter(function (m) { return tierOf(m.user_id) === B.filter; });
+    if (B.q) {
+      var q = norm(B.q);
+      list = list.filter(function (m) { return norm((m.name || "") + " " + (m.email || "")).indexOf(q) >= 0; });
+    }
+    var counts = { bronze: 0, silver: 0, gold: 0, none: 0 };
+    B.members.forEach(function (m) { var t = tierOf(m.user_id); if (t) counts[t]++; else counts.none++; });
+
+    return '<button class="drawer-x" data-bdg="close">✕</button>' +
+      '<h3>Значки KoranVdom</h3>' +
+      '<p class="drawer-note">Выдавай бронзу, серебро и золото. Значок виден в профиле и рядом с именем.</p>' +
+      '<div class="bdg-counts">' +
+        ORDER.map(function (x) { return '<span class="bdg-c t-' + x + '">' + ringHTML(x, "sm") + '<b>' + counts[x] + '</b><i>' + T[x].name + '</i></span>'; }).join("") +
+        '<span class="bdg-c none"><b>' + counts.none + '</b><i>без значка</i></span>' +
+      '</div>' +
+      '<div class="bdg-tools">' +
+        '<input class="bdg-inp" data-bdg="q" placeholder="Поиск по имени или почте" value="' + E(B.q) + '">' +
+        '<select class="bdg-sel" data-bdg="filter">' +
+          [["", "Все"], ["gold", "Золото"], ["silver", "Серебро"], ["bronze", "Бронза"], ["none", "Без значка"]]
+            .map(function (o) { return '<option value="' + o[0] + '"' + (B.filter === o[0] ? " selected" : "") + '>' + o[1] + '</option>'; }).join("") +
+        '</select>' +
+        '<button class="btn ghost sm" data-bdg="refresh">Обновить</button>' +
+        '<button class="btn ghost sm" data-bdg="paths">' + (B.paths ? "Скрыть пути" : "Логотипы") + '</button>' +
+      '</div>' +
+      (B.paths
+        ? '<div class="bdg-paths">' +
+            ORDER.map(function (x) {
+              return '<label class="field">' + T[x].name + '<input data-bdg="path" data-tier="' + x + '" value="' + E(srcOf(x)) + '" placeholder="/badge-' + x + '.png"></label>';
+            }).join("") +
+            '<button class="btn soft sm" data-bdg="savepaths">Сохранить пути</button>' +
+            '<p class="bdg-hint">Файлы положи в public/ рядом с index.html. Если картинка не загрузится, значок покажет римскую цифру уровня.</p>' +
+          '</div>'
+        : "") +
+      '<div class="bdg-list">' +
+        (list.length ? list.map(function (m) {
+          var t = tierOf(m.user_id);
+          return '<div class="bdg-item' + (t ? " t-" + t : "") + '">' +
+            '<button class="bdg-who" data-bdg="profile" data-uid="' + E(m.user_id) + '">' +
+              '<span class="avatar sm">' + E(ini(m.name || m.email)) + '</span>' +
+              '<span class="bdg-wt"><b>' + E(m.name || m.email) + '</b>' +
+                '<small>' + (m.role === "owner" ? "владелец" : m.role === "teacher" ? "учитель" : "ученица") + (t ? " · " + T[t].name : "") + '</small></span>' +
+            '</button>' +
+            '<span class="bdg-quick">' + ORDER.map(function (x) {
+              return '<button class="bdg-q t-' + x + (t === x ? " on" : "") + '" data-bdg="grant" data-uid="' + E(m.user_id) + '" data-tier="' + x + '" title="' + T[x].name + '"' + (B.busy ? " disabled" : "") + '>' +
+                ringHTML(x, "xs") + '</button>';
+            }).join("") +
+            (t ? '<button class="bdg-q none" data-bdg="revoke" data-uid="' + E(m.user_id) + '" title="Снять">✕</button>' : "") +
+            '</span>' +
+          '</div>';
+        }).join("") : '<div class="empty-list" style="padding:16px">Никого не найдено.</div>') +
+      '</div>' +
+      (B.log.length
+        ? '<div class="bdg-log"><h4>Последние выдачи</h4>' + B.log.slice(0, 8).map(function (l) {
+            var m = memberOf(l.user_id);
+            return '<div class="bdg-lr"><i class="' + (l.action === "grant" ? "up" : "down") + '">' + (l.action === "grant" ? "+" : "−") + '</i>' +
+              '<span>' + E(m ? (m.name || m.email) : "участник") + '</span>' +
+              '<b>' + (l.tier ? T[l.tier].name : "—") + '</b></div>';
+          }).join("") + '</div>'
+        : "");
+  }
+
+  function draw() {
+    if (!B.drawer) return;
+    var html = B.drawer.type === "profile" ? profileHTML(B.drawer.uid) : rosterHTML();
+    if (html === B.last) return;
+    B.last = html;
+    try { openDrawer(html); } catch (e) {}
+    setTimeout(function () { wire(document.getElementById("drawerRoot") || document); }, 20);
+  }
+
+  /* ---------- действия ---------- */
+  async function grant(uid, tier) {
+    B.busy = true; B.last = ""; draw();
+    try {
+      var r = await rpc("hifz_badge_set", { p_user: uid, p_tier: tier, p_note: B.note || null });
+      if (r.error) throw r.error;
+      say(T[tier].name + " выдан: " + ((r.data && r.data.name) || "участнику"));
+      await load(); decorate();
+    } catch (e) { say(errText(e), "danger"); }
+    B.busy = false; B.last = ""; draw();
+  }
+  async function revoke(uid) {
+    B.busy = true; B.last = ""; draw();
+    try {
+      var r = await rpc("hifz_badge_revoke", { p_user: uid });
+      if (r.error) throw r.error;
+      say("Значок снят", "info");
+      await load(); decorate();
+    } catch (e) { say(errText(e), "danger"); }
+    B.busy = false; B.last = ""; draw();
+  }
+  async function saveNote(uid) {
+    var t = tierOf(uid);
+    if (!t) return;
+    await grant(uid, t);
+  }
+  async function savePaths() {
+    var vals = {};
+    var inputs = document.querySelectorAll("[data-bdg='path']");
+    for (var i = 0; i < inputs.length; i++) vals[inputs[i].dataset.tier] = inputs[i].value;
+    try {
+      var r = await rpc("hifz_badge_paths", { p_bronze: vals.bronze || "", p_silver: vals.silver || "", p_gold: vals.gold || "" });
+      if (r.error) throw r.error;
+      say("Пути сохранены");
+      await load(); B.last = ""; draw(); decorate();
+    } catch (e) { say(errText(e), "danger"); }
+  }
+
+  /* ---------- значки рядом с именами ---------- */
+  function appendChip(host, uid, label) {
+    if (!host || host.querySelector("[data-bdg]")) return;
+    var t = tierOf(uid);
+    if (!t) return;
+    var wrap = document.createElement("span");
+    wrap.className = "bdg-slot";
+    wrap.innerHTML = chipHTML(uid, !!label);
+    host.appendChild(wrap);
+    wire(wrap);
+  }
+
+  function decorate() {
+    if (!B.loaded) return;
+
+    var kicks = document.querySelectorAll('[data-action="kick-member"]');
+    for (var i = 0; i < kicks.length; i++) {
+      var b = kicks[i], uid = b.dataset.id;
+      if (!uid) continue;
+      var row = b.parentElement;
+      if (!row || row.querySelector("[data-bdg]")) continue;
+      var slot = document.createElement("span");
+      slot.className = "bdg-slot";
+      slot.innerHTML = chipHTML(uid, false);
+      b.insertAdjacentElement("beforebegin", slot);
+      wire(slot);
+    }
+
+    var msgs = document.querySelectorAll(".chat-msg, .cm-msg, .msg");
+    for (var j = 0; j < msgs.length; j++) {
+      var el = msgs[j];
+      if (el.__bdgDone) continue;
+      el.__bdgDone = true;
+      var author = el.querySelector(".chat-author, .cm-author, .msg-author, .chat-name, .cm-name, .author, strong, b");
+      if (!author) continue;
+      var m = byName(author.textContent);
+      if (m) appendChip(author, m.user_id, false);
+    }
+
+    var pres = document.querySelectorAll(".cv-presence-list li, .cv-presence-list .cv-presence-row, .cv-member, .cv-item");
+    for (var k = 0; k < pres.length; k++) {
+      var p = pres[k];
+      if (p.__bdgDone) continue;
+      p.__bdgDone = true;
+      var mm = byName((p.textContent || "").trim().split("\n")[0]);
+      if (mm) appendChip(p, mm.user_id, false);
+    }
+
+    var mine = document.querySelectorAll("[data-bdg-self]");
+    for (var n = 0; n < mine.length; n++) {
+      var mm2 = me();
+      if (mm2) appendChip(mine[n], mm2.user_id, true);
+    }
+
+    var fab = document.getElementById("bdgFab");
+    if (own() && !fab) {
+      var host = document.getElementById("topActions") || document.querySelector(".top-actions");
+      if (host) {
+        fab = document.createElement("button");
+        fab.id = "bdgFab";
+        fab.className = "icon-btn bdg-fab";
+        fab.setAttribute("data-bdg", "roster");
+        fab.title = "Значки";
+        fab.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="5.5"/><path d="M8.5 13.5L7 22l5-2.6L17 22l-1.5-8.5"/></svg>';
+        host.insertBefore(fab, host.firstChild);
+      }
+    }
+    if (!own() && fab) fab.remove();
+  }
+
+  /* ---------- realtime ---------- */
+  function attach() {
+    if (B.chan) return;
+    try {
+      B.chan = client.channel("hifz-badges-sync")
+        .on("postgres_changes", { event: "*", schema: "public", table: "hifz_user_badges" }, function () {
+          load().then(function () { B.last = ""; draw(); decorate(); });
+        }).subscribe();
+    } catch (e) {}
+  }
+
+  /* ---------- стили ---------- */
+  if (!document.getElementById("bdg-css")) {
+    var st = document.createElement("style");
+    st.id = "bdg-css";
+    st.textContent = [
+      ".bdg,.bdg-slot{display:inline-flex;align-items:center;vertical-align:middle}",
+      ".bdg{gap:5px;cursor:pointer;margin-left:6px}",
+      ".bdg-lbl{font-size:10px;font-weight:800;letter-spacing:.3px}",
+      ".bdg.t-bronze .bdg-lbl{color:#a9662f}.bdg.t-silver .bdg-lbl{color:#6f7b88}.bdg.t-gold .bdg-lbl{color:#a97a12}",
+      "[data-theme='dark'] .bdg.t-bronze .bdg-lbl{color:#e3a86b}",
+      "[data-theme='dark'] .bdg.t-silver .bdg-lbl{color:#cfd8e2}",
+      "[data-theme='dark'] .bdg.t-gold .bdg-lbl{color:#f2d489}",
+      ".bdg-ring{position:relative;display:inline-grid;place-items:center;border-radius:50%;flex:none;",
+      "  padding:2px;background:conic-gradient(from 210deg,#8c8c8c,#e8e8e8,#9a9a9a,#f2f2f2,#8c8c8c);",
+      "  box-shadow:0 1px 3px rgba(20,26,22,.28)}",
+      ".bdg-ring img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;background:#fff}",
+      ".bdg-ring.xs{width:20px;height:20px}.bdg-ring.sm{width:22px;height:22px}",
+      ".bdg-ring.md{width:38px;height:38px}.bdg-ring.xl{width:96px;height:96px;padding:4px}",
+      ".bdg-ring.t-bronze{background:conic-gradient(from 210deg,#7d4718,#e3a86b,#a9662f,#f0c795,#7d4718)}",
+      ".bdg-ring.t-silver{background:conic-gradient(from 210deg,#6f7b88,#eef2f6,#98a3ae,#ffffff,#6f7b88)}",
+      ".bdg-ring.t-gold{background:conic-gradient(from 210deg,#8a6209,#f2d489,#c99a3c,#fff0c2,#8a6209)}",
+      ".bdg-ring.none{background:var(--line2)}",
+      ".bdg-fb{width:100%;height:100%;border-radius:50%;display:grid;place-items:center;background:var(--surface);",
+      "  font-family:var(--font-display,serif);font-weight:700;color:var(--muted);font-size:9px;line-height:1}",
+      ".bdg-ring.md .bdg-fb{font-size:13px}.bdg-ring.xl .bdg-fb{font-size:28px}",
+      ".bdg-ring.t-bronze .bdg-fb{color:#a9662f}.bdg-ring.t-silver .bdg-fb{color:#6f7b88}.bdg-ring.t-gold .bdg-fb{color:#a97a12}",
+      ".bdg:hover .bdg-ring{transform:translateY(-1px)}",
+      ".bdg-ring{transition:transform .15s}",
+      ".bdg-fab{color:var(--accent)}",
+      ".bdg-hero{text-align:center;padding:6px 0 4px}",
+      ".bdg-hero h3{margin-top:12px;font-size:19px}",
+      ".bdg-role{font-size:12px;font-weight:600;color:var(--muted);margin-top:3px}",
+      ".bdg-tiername{display:inline-block;margin-top:10px;font-size:12px;font-weight:800;padding:5px 13px;border-radius:999px;",
+      "  background:var(--surface2);border:1px solid var(--line)}",
+      ".bdg-hero.t-bronze .bdg-tiername{color:#a9662f;border-color:#e3a86b;background:#f8ece0}",
+      ".bdg-hero.t-silver .bdg-tiername{color:#5f6b78;border-color:#c9d3dd;background:#f1f5f9}",
+      ".bdg-hero.t-gold .bdg-tiername{color:#8a6209;border-color:#e8c877;background:#fbf1d8}",
+      "[data-theme='dark'] .bdg-hero.t-bronze .bdg-tiername{background:#2e1f12;color:#e3a86b;border-color:#5c3a1c}",
+      "[data-theme='dark'] .bdg-hero.t-silver .bdg-tiername{background:#1e242b;color:#cfd8e2;border-color:#3c4650}",
+      "[data-theme='dark'] .bdg-hero.t-gold .bdg-tiername{background:#2e2510;color:#f2d489;border-color:#5c4a15}",
+      ".bdg-note{font-size:12.5px;font-weight:500;line-height:1.6;color:var(--muted);margin-top:10px}",
+      ".bdg-date{font-size:11px;font-weight:600;color:var(--faint);margin-top:6px}",
+      ".bdg-admin{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}",
+      ".bdg-admin h4{font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin-bottom:10px}",
+      ".bdg-tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}",
+      ".bdg-tier{display:flex;flex-direction:column;align-items:center;gap:7px;padding:12px 8px;border-radius:13px;cursor:pointer;",
+      "  border:1px solid var(--line2);background:var(--surface2);font:inherit;font-weight:800;font-size:11.5px;color:var(--ink);transition:.15s}",
+      ".bdg-tier:hover:not(:disabled){border-color:var(--primary);transform:translateY(-2px)}",
+      ".bdg-tier:disabled{opacity:.5;cursor:not-allowed}",
+      ".bdg-tier.on{border-color:var(--primary);background:var(--primary-soft);box-shadow:inset 0 0 0 1px var(--primary)}",
+      ".bdg-row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}",
+      ".bdg-row .btn{flex:1;min-width:130px}",
+      ".bdg-counts{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}",
+      ".bdg-c{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;background:var(--surface2);border:1px solid var(--line)}",
+      ".bdg-c b{font-family:var(--font-display,serif);font-size:14px}",
+      ".bdg-c i{font-style:normal;font-size:10.5px;font-weight:700;color:var(--muted)}",
+      ".bdg-c.t-bronze b{color:#a9662f}.bdg-c.t-silver b{color:#6f7b88}.bdg-c.t-gold b{color:#a97a12}",
+      ".bdg-tools{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}",
+      ".bdg-inp{flex:2;min-width:150px;font:inherit;font-size:12.5px;font-weight:600;padding:8px 11px;min-height:36px;",
+      "  border-radius:10px;border:1px solid var(--line2);background:var(--surface2);color:var(--ink)}",
+      ".bdg-inp:focus{outline:none;border-color:var(--primary);background:var(--surface)}",
+      ".bdg-sel{font:inherit;font-size:12px;font-weight:700;padding:8px 10px;min-height:36px;border-radius:10px;",
+      "  border:1px solid var(--line2);background:var(--surface2);color:var(--ink)}",
+      ".bdg-paths{padding:12px;border-radius:13px;background:var(--surface2);border:1px dashed var(--line2);margin-bottom:12px}",
+      ".bdg-paths .field{margin-bottom:9px}",
+      ".bdg-hint{font-size:11px;font-weight:600;line-height:1.55;color:var(--muted);margin-top:8px}",
+      ".bdg-list{display:flex;flex-direction:column;gap:6px;max-height:44vh;overflow-y:auto;padding-right:3px}",
+      ".bdg-list{scrollbar-width:thin;scrollbar-color:var(--line2) var(--surface2)}",
+      ".bdg-list::-webkit-scrollbar{width:9px}",
+      ".bdg-list::-webkit-scrollbar-track{background:var(--surface2);border-radius:7px}",
+      ".bdg-list::-webkit-scrollbar-thumb{background:var(--line2);border-radius:7px;border:2px solid var(--surface2)}",
+      ".bdg-list::-webkit-scrollbar-thumb:hover{background:var(--accent)}",
+      ".bdg-item{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:12px;background:var(--surface2);border:1px solid var(--line)}",
+      ".bdg-item.t-gold{border-color:#e8c877}.bdg-item.t-silver{border-color:#c9d3dd}.bdg-item.t-bronze{border-color:#e3a86b}",
+      ".bdg-who{flex:1;min-width:0;display:flex;align-items:center;gap:9px;border:0;background:transparent;cursor:pointer;font:inherit;text-align:left;padding:0}",
+      ".bdg-wt{min-width:0}",
+      ".bdg-wt b{display:block;font-size:12.5px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".bdg-wt small{display:block;font-size:10.5px;font-weight:600;color:var(--muted)}",
+      ".bdg-who:hover .bdg-wt b{color:var(--primary)}",
+      ".bdg-quick{display:flex;gap:4px;flex:none}",
+      ".bdg-q{width:28px;height:28px;border-radius:9px;border:1px solid var(--line2);background:var(--surface);cursor:pointer;",
+      "  display:grid;place-items:center;transition:.14s;padding:0}",
+      ".bdg-q:hover:not(:disabled){border-color:var(--primary);transform:translateY(-1px)}",
+      ".bdg-q.on{border-color:var(--primary);background:var(--primary-soft)}",
+      ".bdg-q.none{color:var(--muted);font-size:11px}",
+      ".bdg-q.none:hover{border-color:var(--red);color:var(--red)}",
+      ".bdg-log{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}",
+      ".bdg-log h4{font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin-bottom:8px}",
+      ".bdg-lr{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:11.5px}",
+      ".bdg-lr i{font-style:normal;width:17px;height:17px;border-radius:6px;display:grid;place-items:center;font-size:10px;font-weight:800;flex:none}",
+      ".bdg-lr i.up{background:var(--green-soft);color:var(--green)}",
+      ".bdg-lr i.down{background:var(--red-soft);color:var(--red)}",
+      ".bdg-lr span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}",
+      ".bdg-lr b{font-size:10.5px;color:var(--muted)}",
+      "@media(max-width:560px){.bdg-tiers{grid-template-columns:1fr}.bdg-quick{flex-wrap:wrap;justify-content:flex-end}}",
+      "@media(prefers-reduced-motion:reduce){.bdg-ring,.bdg-tier,.bdg-q{transition:none}}"
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  /* ---------- события ---------- */
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest("[data-bdg]");
+    if (!t) return;
+    var a = t.dataset.bdg;
+    if (a === "q" || a === "filter" || a === "note" || a === "path") return;
+    e.preventDefault(); e.stopPropagation();
+
+    if (a === "roster") { openRoster(); return; }
+    if (a === "profile") { openProfile(t.dataset.uid); return; }
+    if (a === "close") { close(); return; }
+    if (a === "grant") { grant(t.dataset.uid, t.dataset.tier); return; }
+    if (a === "revoke") { revoke(t.dataset.uid); return; }
+    if (a === "savenote") { saveNote(t.dataset.uid); return; }
+    if (a === "refresh") { load().then(function () { B.last = ""; draw(); decorate(); }); return; }
+    if (a === "paths") { B.paths = !B.paths; B.last = ""; draw(); return; }
+    if (a === "savepaths") { savePaths(); return; }
+  }, true);
+
+  document.addEventListener("input", function (e) {
+    var el = e.target;
+    if (!el.dataset || !el.dataset.bdg) return;
+    if (el.dataset.bdg === "note") { B.note = el.value; return; }
+    if (el.dataset.bdg === "q") {
+      B.q = el.value;
+      var pos = el.selectionStart;
+      B.last = ""; draw();
+      setTimeout(function () {
+        var i = document.querySelector("[data-bdg='q']");
+        if (i) { i.focus(); try { i.setSelectionRange(pos, pos); } catch (x) {} }
+      }, 10);
+    }
+  }, true);
+
+  document.addEventListener("change", function (e) {
+    var el = e.target;
+    if (el.dataset && el.dataset.bdg === "filter") { B.filter = el.value; B.last = ""; draw(); }
+  }, true);
+
+  ["renderView", "renderAll", "renderHeader", "renderChat", "go"].forEach(function (n) {
+    var f = window[n];
+    if (typeof f !== "function" || f.__bdgWrapped) return;
+    var w = function () {
+      var r = f.apply(this, arguments);
+      setTimeout(decorate, 80);
+      setTimeout(decorate, 400);
+      return r;
+    };
+    w.__bdgWrapped = true;
+    window[n] = w;
+  });
+
+  window.HifzBadges = { open: openRoster, profile: openProfile, refresh: function () { return load().then(decorate); } };
+
+  var tries = 0;
+  var boot = setInterval(function () {
+    tries++;
+    if (me() && typeof client !== "undefined" && client) {
+      clearInterval(boot);
+      load().then(function () { decorate(); attach(); });
+    }
+    if (tries > 90) clearInterval(boot);
+  }, 500);
+})();
+   </script>
 </body>
    </html>
