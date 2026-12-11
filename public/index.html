@@ -13791,5 +13791,219 @@ initCloud();
   window.HifzRail = { ensure: ensure };
 })();
    </script>
+   <script>
+/* ==========================================================
+   BADGE SCOPE · значок только у имени человека
+   Вставить перед </body>, самым последним блоком.
+   ========================================================== */
+(function () {
+  if (window.__hifzBadgeScope) return;
+  window.__hifzBadgeScope = true;
+
+  var TIER = {
+    bronze: { name: "Бронза", glyph: "III" },
+    silver: { name: "Серебро", glyph: "II" },
+    gold:   { name: "Золото", glyph: "I" }
+  };
+  var FALLBACK = { badges: {}, members: [], cfg: { bronze: "/badge-bronze.png", silver: "/badge-silver.png", gold: "/badge-gold.png" } };
+  var busy = false, queued = false;
+
+  function E(s) { try { return esc(s); } catch (e) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); } }
+  function norm(s) { return String(s || "").toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim(); }
+
+  function data() {
+    var s = window.HifzInApp && window.HifzInApp.state;
+    if (s && s.members && s.members.length) return s;
+    return FALLBACK;
+  }
+
+  async function prime() {
+    if (data().members.length) return;
+    try {
+      var r = await rpc("hifz_badge_state");
+      if (r.error || !r.data) return;
+      FALLBACK.cfg = Object.assign(FALLBACK.cfg, r.data.config || {});
+      FALLBACK.members = r.data.members || [];
+      var map = {};
+      (r.data.badges || []).forEach(function (b) { map[b.user_id] = b; });
+      FALLBACK.badges = map;
+    } catch (e) {}
+  }
+
+  /* зоны, где значок уместен: строка человека, а не карточка ученицы */
+  function anchors() {
+    var out = [];
+
+    var msgs = document.querySelectorAll(".chat-msg, .cm-msg, .msg");
+    for (var i = 0; i < msgs.length; i++) {
+      var a = msgs[i].querySelector(".chat-author, .cm-author, .msg-author, .chat-name, .cm-name, .author, strong, b");
+      if (a) out.push({ host: a, name: (a.textContent || "").trim() });
+    }
+
+    var kicks = document.querySelectorAll('[data-action="kick-member"]');
+    for (var j = 0; j < kicks.length; j++) {
+      var btn = kicks[j];
+      var row = btn.closest("tr, li, .member-row, .card") || btn.parentElement;
+      if (!row) continue;
+      var nm = row.querySelector(".member-name, .m-name, b, strong");
+      if (nm) out.push({ host: nm, uid: btn.dataset.id });
+    }
+
+    var pres = document.querySelectorAll(".cv-presence-list li, .cv-presence-list .cv-presence-row, .cv-member");
+    for (var k = 0; k < pres.length; k++) {
+      var pn = pres[k].querySelector(".cv-pname, b, strong") || pres[k];
+      out.push({ host: pn, name: (pn.textContent || "").split("\n")[0].trim() });
+    }
+
+    var convs = document.querySelectorAll(".cv-item");
+    for (var n = 0; n < convs.length; n++) {
+      var cn = convs[n].querySelector(".cv-name, .cv-title, b, strong");
+      if (cn) out.push({ host: cn, name: (cn.textContent || "").trim() });
+    }
+
+    var roster = document.querySelectorAll(".bdg-item .bdg-wt, .bdg-who .bdg-wt");
+    for (var q = 0; q < roster.length; q++) {
+      var who = roster[q].closest("[data-uid]") || roster[q].parentElement;
+      var uid = who && who.dataset ? who.dataset.uid : null;
+      var bn = roster[q].querySelector("b");
+      if (bn) out.push({ host: bn, uid: uid, name: (bn.textContent || "").trim() });
+    }
+
+    return out;
+  }
+
+  function chip(uid, tier) {
+    var d = data();
+    var m = d.members.find(function (x) { return x.user_id === uid; });
+    var src = d.cfg[tier] || "";
+    var el = document.createElement("span");
+    el.className = "na-bdg t-" + tier;
+    el.setAttribute("data-na", "profile");
+    el.setAttribute("data-uid", uid);
+    el.title = TIER[tier].name + (m && m.name ? " · " + m.name : "");
+    el.innerHTML =
+      '<span class="na-ring xs t-' + tier + '">' +
+      (src ? '<img data-na-img data-tier="' + tier + '" src="' + E(src) + '" alt="">' : '<span class="na-fb">' + TIER[tier].glyph + '</span>') +
+      '</span>';
+    var img = el.querySelector("img");
+    if (img) img.addEventListener("error", function () {
+      var p = img.parentNode;
+      if (p) p.innerHTML = '<span class="na-fb">' + TIER[tier].glyph + '</span>';
+    });
+    return el;
+  }
+
+  function resolve(name) {
+    var d = data();
+    var n = norm(name);
+    if (!n) return null;
+    var hit = d.members.filter(function (m) { return norm(m.name) === n; });
+    if (hit.length === 1) return hit[0].user_id;
+    var seg = n.split(/[·—|,]/).map(function (s) { return norm(s); }).filter(Boolean);
+    for (var i = 0; i < seg.length; i++) {
+      var f = d.members.filter(function (m) { return norm(m.name) === seg[i]; });
+      if (f.length === 1) return f[0].user_id;
+    }
+    return null;
+  }
+
+  function apply() {
+    var main = document.getElementById("main") || document.querySelector("main");
+    var drawer = document.getElementById("drawerRoot");
+    var top = document.getElementById("topbar") || document.querySelector(".topbar");
+    var tabs = document.getElementById("tabs");
+
+    /* общий поиск имён по тексту больше не проходит — только точечные места */
+    [main, drawer, top, tabs].forEach(function (z) { if (z) z.classList.add("na-notif"); });
+
+    var d = data();
+    if (!d.members.length) return;
+
+    /* убираем всё, что попало мимо имени */
+    var stray = document.querySelectorAll(".na-bdg");
+    for (var s = 0; s < stray.length; s++) {
+      if (!stray[s].closest("[data-na-name]")) stray[s].remove();
+    }
+
+    var list = anchors();
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i];
+      var host = a.host;
+      if (!host || !host.isConnected) continue;
+      if (host.closest(".na-bdg")) continue;
+      host.setAttribute("data-na-name", "1");
+      if (host.querySelector(":scope > .na-bdg")) continue;
+      var uid = a.uid || resolve(a.name);
+      if (!uid) continue;
+      var b = d.badges[uid];
+      if (!b) continue;
+      host.appendChild(chip(uid, b.tier));
+    }
+  }
+
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(function () {
+      queued = false;
+      if (busy) return;
+      busy = true;
+      try { apply(); } catch (e) {}
+      busy = false;
+    });
+  }
+
+  function pass() {
+    schedule();
+    setTimeout(schedule, 220);
+    setTimeout(schedule, 620);
+  }
+
+  if (!document.getElementById("badge-scope-css")) {
+    var st = document.createElement("style");
+    st.id = "badge-scope-css";
+    st.textContent = [
+      ".na-bdg{display:inline-flex;align-items:center;vertical-align:middle;margin-left:5px;",
+      "  line-height:0;flex:none;cursor:pointer}",
+      ".na-bdg .na-ring.xs{width:16px;height:16px;padding:1.5px}",
+      ".na-bdg .na-fb{font-size:7px}",
+      ".na-bdg:hover .na-ring{transform:scale(1.1)}",
+      ".na-bdg .na-ring{transition:transform .14s}",
+      "[data-na-name]{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+      ".bdg-hero .na-bdg,.bdg-item .na-bdg{margin-left:6px}",
+      "@media(prefers-reduced-motion:reduce){.na-bdg .na-ring{transition:none}}"
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  ["renderView", "renderAll", "renderHeader", "renderChat", "go", "openDrawer"].forEach(function (n) {
+    var f = window[n];
+    if (typeof f !== "function" || f.__bscopeWrapped) return;
+    var w = function () {
+      var r = f.apply(this, arguments);
+      pass();
+      return r;
+    };
+    w.__bscopeWrapped = true;
+    window[n] = w;
+  });
+
+  window.addEventListener("load", pass);
+  setInterval(function () { if (data().members.length) schedule(); }, 2600);
+
+  var tries = 0;
+  var boot = setInterval(function () {
+    tries++;
+    var ready = typeof rpc === "function" && (window.HifzInApp || typeof client !== "undefined");
+    if (ready) {
+      clearInterval(boot);
+      prime().then(function () { pass(); setTimeout(pass, 700); });
+    }
+    if (tries > 100) clearInterval(boot);
+  }, 400);
+
+  window.HifzBadgeScope = { refresh: function () { return prime().then(pass); }, apply: apply };
+})();
+   </script>
 </body>
    </html>
