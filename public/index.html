@@ -14005,5 +14005,1015 @@ initCloud();
   window.HifzBadgeScope = { refresh: function () { return prime().then(pass); }, apply: apply };
 })();
    </script>
+   <script>
+/* ==========================================================
+   ЧТЕНИЯ · кто что читал, сдала / пересдача / не сдала
+   Вставить перед </body>, после блока ПОСЕЩЕНИЕ.
+   ========================================================== */
+(function () {
+  if (window.__hifzLessons) return;
+  window.__hifzLessons = true;
+
+  var L = {
+    unit: "surah", mode: "grid", month: null, day: "",
+    recs: [], byKey: {}, loaded: false, loading: false, ver: 0,
+    q: "", student: "", result: "", kind: "", sort: "date_desc", trouble: false,
+    sel: {}, drawer: null, form: null, undo: null, busy: false,
+    sound: true, last: "", dlast: "", chan: null,
+    memo: { surah: { surah: 1, from: 1, to: 7 }, page: { from: 1, to: 1 } }
+  };
+
+  var RES = {
+    passed: { label: "Сдала", short: "Сдала", glyph: "✓", cls: "ok" },
+    retake: { label: "Пересдача", short: "Пересд.", glyph: "↻", cls: "warn" },
+    failed: { label: "Не сдала", short: "Не сдала", glyph: "✕", cls: "bad" }
+  };
+  var KIND = { new: "Новая сдача", review: "Повторение" };
+  var RANK = { failed: 3, retake: 2, passed: 1 };
+
+  function E(s) { try { return esc(s); } catch (e) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); } }
+  function S() { try { return typeof state !== "undefined" && state ? state : { students: [] }; } catch (e) { return { students: [] }; } }
+  function staff() { try { return typeof isStaff === "function" && isStaff(); } catch (e) { return false; } }
+  function me() { try { return typeof member !== "undefined" ? member : null; } catch (e) { return null; } }
+  function say(m, t) { try { toast(m, { type: t || "success" }); } catch (e) {} }
+  function ini(s) { try { return initials(s); } catch (e) { return String(s || "?").slice(0, 2).toUpperCase(); } }
+  function att() { try { return window.HifzAttendance && window.HifzAttendance.state; } catch (e) { return null; } }
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function parts(k) { var a = String(k).split("-"); return { y: +a[0], m: +a[1], d: +a[2] }; }
+  function daysIn(k) { var p = parts(k); return new Date(p.y, p.m, 0).getDate(); }
+  function monthEnd(k) { var p = parts(k); return p.y + "-" + pad(p.m) + "-" + pad(daysIn(k)); }
+  function todayKey() { var d = new Date(); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  function human(k) { try { return new Date(k + "T00:00:00").toLocaleDateString("ru-RU", { day: "numeric", month: "long" }); } catch (e) { return k; } }
+  function shortDay(k) { var p = parts(k); return pad(p.d) + "." + pad(p.m); }
+  function surahName(n) { try { return SURAHS[n - 1][1]; } catch (e) { return "Сура " + n; } }
+  function ayahMax(n) { try { return SURAHS[n - 1][3] || 286; } catch (e) { return 286; } }
+  function student(id) { return (S().students || []).find(function (s) { return s.id === id; }) || null; }
+  function sname(id) { var s = student(id); return s ? s.name : "Ученица"; }
+  function pl(n, f) { try { return plural(n, f); } catch (e) { return f[2]; } }
+
+  var AC = null;
+  function tone(f, d, g, sl) {
+    if (!L.sound) return;
+    try {
+      if (typeof prefs !== "undefined" && prefs.sound === false) return;
+      if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+      if (AC.state === "suspended") AC.resume();
+      var t = AC.currentTime, o = AC.createOscillator(), v = AC.createGain();
+      o.type = "sine"; o.frequency.setValueAtTime(f, t);
+      if (sl) o.frequency.exponentialRampToValueAtTime(sl, t + d);
+      v.gain.setValueAtTime(.0001, t);
+      v.gain.exponentialRampToValueAtTime(g, t + .01);
+      v.gain.exponentialRampToValueAtTime(.0001, t + d);
+      o.connect(v).connect(AC.destination); o.start(t); o.stop(t + d + .03);
+    } catch (e) {}
+  }
+  function sfx(k) {
+    if (k === "passed") { tone(784, .08, .026); setTimeout(function () { tone(1046, .12, .02); }, 66); }
+    else if (k === "retake") tone(587, .1, .024);
+    else if (k === "failed") tone(294, .13, .028, 220);
+    else if (k === "del") tone(392, .07, .02);
+    else tone(880, .028, .014);
+  }
+
+  /* ---------- данные ---------- */
+  function reindex() {
+    var m = {};
+    L.recs.forEach(function (r) {
+      var k = r.student_id + "|" + r.day;
+      (m[k] = m[k] || []).push(r);
+    });
+    Object.keys(m).forEach(function (k) {
+      m[k].sort(function (a, b) { return (RANK[b.result] || 0) - (RANK[a.result] || 0); });
+    });
+    L.byKey = m;
+    L.ver++;
+  }
+
+  async function load(force) {
+    var a = att();
+    var month = a && a.month ? a.month : L.month || todayKey().slice(0, 8) + "01";
+    if (!staff()) return;
+    if (!force && L.loaded && L.month === month) return;
+    L.month = month; L.loading = true; sync();
+    try {
+      var r = await client.from("hifz_lesson_records").select("*")
+        .gte("day", month).lte("day", monthEnd(month)).order("day", { ascending: false });
+      if (r.error) throw r.error;
+      L.recs = r.data || [];
+      L.loaded = true;
+      reindex();
+    } catch (e) {
+      L.loaded = true;
+      say("Не удалось загрузить чтения: " + String((e && e.message) || e), "danger");
+    }
+    L.loading = false; L.last = ""; sync();
+  }
+
+  function rangeText(r) {
+    if (r.unit === "page") {
+      return r.from_page === r.to_page ? "Стр. " + r.from_page : "Стр. " + r.from_page + "–" + r.to_page;
+    }
+    var n = surahName(r.surah);
+    return n + " · " + (r.from_ayah === r.to_ayah ? r.from_ayah : r.from_ayah + "–" + r.to_ayah);
+  }
+  function amount(r) {
+    return r.unit === "page" ? (r.to_page - r.from_page + 1) : (r.to_ayah - r.from_ayah + 1);
+  }
+  function unitWord(r, n) {
+    return r.unit === "page" ? pl(n, ["страница", "страницы", "страниц"]) : pl(n, ["аят", "аята", "аятов"]);
+  }
+
+  /* ---------- мутации ---------- */
+  function normalize(f) {
+    var row = {
+      student_id: f.student_id, day: f.day, unit: f.unit, kind: f.kind,
+      result: f.result, note: (f.note || "").trim() || null,
+      marked_by: me() ? me().user_id : null, updated_at: new Date().toISOString()
+    };
+    if (f.unit === "page") {
+      row.from_page = Math.max(1, Math.min(604, f.from_page | 0));
+      row.to_page = Math.max(row.from_page, Math.min(604, f.to_page | 0));
+      row.surah = null; row.from_ayah = null; row.to_ayah = null;
+    } else {
+      row.surah = Math.max(1, Math.min(114, f.surah | 0));
+      var mx = ayahMax(row.surah);
+      row.from_ayah = Math.max(1, Math.min(mx, f.from_ayah | 0));
+      row.to_ayah = Math.max(row.from_ayah, Math.min(mx, f.to_ayah | 0));
+      row.from_page = null; row.to_page = null;
+    }
+    return row;
+  }
+
+  async function saveRec(f) {
+    if (!f.student_id || !f.day) { say("Не выбрана ученица или дата", "danger"); return false; }
+    var row = normalize(f);
+    L.busy = true; L.dlast = ""; drawDrawer();
+    try {
+      if (f.id) {
+        var i = L.recs.findIndex(function (x) { return x.id === f.id; });
+        var prev = i >= 0 ? L.recs[i] : null;
+        if (i >= 0) L.recs[i] = Object.assign({}, prev, row);
+        reindex(); L.last = ""; sync();
+        var u = await client.from("hifz_lesson_records").update(row).eq("id", f.id).select();
+        if (u.error) throw u.error;
+        if (i >= 0 && u.data && u.data[0]) L.recs[i] = u.data[0];
+      } else {
+        var ins = await client.from("hifz_lesson_records").insert(row).select();
+        if (ins.error) throw ins.error;
+        if (ins.data && ins.data[0]) L.recs.unshift(ins.data[0]);
+      }
+      L.memo[f.unit] = f.unit === "page"
+        ? { from: row.from_page, to: row.to_page }
+        : { surah: row.surah, from: row.from_ayah, to: row.to_ayah };
+      reindex();
+      sfx(row.result);
+      say(RES[row.result].label + " · " + sname(row.student_id) + " · " + rangeText(row));
+      L.busy = false; L.last = ""; L.dlast = "";
+      sync(); drawDrawer();
+      return true;
+    } catch (e) {
+      L.busy = false;
+      say("Не удалось сохранить: " + String((e && e.message) || e), "danger");
+      await load(true);
+      L.dlast = ""; drawDrawer();
+      return false;
+    }
+  }
+
+  async function delRecs(ids, label) {
+    if (!ids.length) return;
+    var backup = L.recs.filter(function (r) { return ids.indexOf(r.id) >= 0; });
+    L.recs = L.recs.filter(function (r) { return ids.indexOf(r.id) < 0; });
+    L.undo = { rows: backup, label: label || "Удалено" };
+    reindex(); L.last = ""; sync();
+    try {
+      var d = await client.from("hifz_lesson_records").delete().in("id", ids);
+      if (d.error) throw d.error;
+      sfx("del");
+      say((label || "Удалено") + " · " + ids.length + " " + pl(ids.length, ["запись", "записи", "записей"]), "info");
+    } catch (e) {
+      say("Не удалось удалить", "danger");
+      await load(true);
+    }
+    L.dlast = ""; drawDrawer();
+  }
+
+  async function undoDel() {
+    if (!L.undo) { say("Нечего возвращать", "info"); return; }
+    var rows = L.undo.rows.map(function (r) {
+      return { id: r.id, student_id: r.student_id, day: r.day, unit: r.unit, kind: r.kind, surah: r.surah,
+        from_ayah: r.from_ayah, to_ayah: r.to_ayah, from_page: r.from_page, to_page: r.to_page,
+        result: r.result, note: r.note, marked_by: r.marked_by, created_at: r.created_at };
+    });
+    L.undo = null;
+    try {
+      var ins = await client.from("hifz_lesson_records").insert(rows).select();
+      if (ins.error) throw ins.error;
+      (ins.data || []).forEach(function (r) { L.recs.push(r); });
+      reindex(); L.last = ""; sync();
+      say("Возвращено: " + rows.length);
+    } catch (e) { say("Не удалось вернуть", "danger"); await load(true); }
+  }
+
+  async function bulkAdd(f, ids) {
+    var rows = ids.map(function (sid) {
+      var c = normalize(Object.assign({}, f, { student_id: sid }));
+      return c;
+    });
+    if (!rows.length) return;
+    L.busy = true; L.dlast = ""; drawDrawer();
+    try {
+      var ins = await client.from("hifz_lesson_records").insert(rows).select();
+      if (ins.error) throw ins.error;
+      (ins.data || []).forEach(function (r) { L.recs.unshift(r); });
+      reindex(); sfx(f.result);
+      say("Отмечено: " + rows.length + " " + pl(rows.length, ["ученица", "ученицы", "учениц"]));
+    } catch (e) { say("Не удалось отметить", "danger"); await load(true); }
+    L.busy = false; L.last = ""; L.dlast = ""; sync(); drawDrawer();
+  }
+
+  /* ----------Export ---------- */
+  function csvCell(s) { s = String(s == null ? "" : s); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+  function exportCSV() {
+    var rows = filtered();
+    var head = ["Дата", "Ученица", "Группа", "Единицы", "Что читала", "Объём", "Тип", "Итог", "Заметка"];
+    var lines = [head.join(";")];
+    rows.forEach(function (r) {
+      var st = student(r.student_id);
+      lines.push([
+        r.day, csvCell(sname(r.student_id)), csvCell(st && st.group ? st.group : ""),
+        r.unit === "page" ? "страницы" : "суры",
+        csvCell(rangeText(r)), amount(r) + " " + unitWord(r, amount(r)),
+        KIND[r.kind] || "", RES[r.result].label, csvCell(r.note || "")
+      ].join(";"));
+    });
+    var blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url; a.download = "чтения-" + String(L.month).slice(0, 7) + ".csv";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+    say("Файл скачан"); sfx("tap");
+  }
+
+  /* ---------- фильтры журнала ---------- */
+  function filtered() {
+    var list = L.recs.slice();
+    if (L.day) list = list.filter(function (r) { return r.day === L.day; });
+    if (L.student) list = list.filter(function (r) { return r.student_id === L.student; });
+    if (L.result) list = list.filter(function (r) { return r.result === L.result; });
+    if (L.kind) list = list.filter(function (r) { return r.kind === L.kind; });
+    if (L.unit) list = list.filter(function (r) { return r.unit === L.unit; });
+    if (L.trouble) list = list.filter(function (r) { return r.result !== "passed"; });
+    if (L.q) {
+      var q = L.q.toLowerCase();
+      list = list.filter(function (r) {
+        return (sname(r.student_id) + " " + rangeText(r) + " " + (r.note || "")).toLowerCase().indexOf(q) >= 0;
+      });
+    }
+    if (L.sort === "date_asc") list.sort(function (a, b) { return a.day < b.day ? -1 : a.day > b.day ? 1 : 0; });
+    else if (L.sort === "student") list.sort(function (a, b) { return sname(a.student_id).localeCompare(sname(b.student_id), "ru") || (a.day < b.day ? 1 : -1); });
+    else if (L.sort === "result") list.sort(function (a, b) { return (RANK[b.result] || 0) - (RANK[a.result] || 0) || (a.day < b.day ? 1 : -1); });
+    else list.sort(function (a, b) { return a.day < b.day ? 1 : a.day > b.day ? -1 : 0; });
+    return list;
+  }
+
+  function stats(list) {
+    var s = { total: list.length, passed: 0, retake: 0, failed: 0, ayahs: 0, pages: 0, students: {} };
+    list.forEach(function (r) {
+      s[r.result]++;
+      s.students[r.student_id] = 1;
+      if (r.unit === "page") s.pages += amount(r); else s.ayahs += amount(r);
+    });
+    s.people = Object.keys(s.students).length;
+    return s;
+  }
+
+  /* ---------- разметка: панель управления ---------- */
+  function barHTML() {
+    var a = att();
+    var selN = a ? Object.keys(a.sel || {}).filter(function (k) { return a.sel[k]; }).length : 0;
+    return '<div class="lr-bar" id="lrBar">' +
+      '<div class="lr-seg">' +
+        '<button class="lr-seg-b' + (L.mode === "grid" ? " on" : "") + '" data-lr="mode" data-v="grid">Посещение</button>' +
+        '<button class="lr-seg-b' + (L.mode === "log" ? " on" : "") + '" data-lr="mode" data-v="log">Кто что читал</button>' +
+      '</div>' +
+      '<label class="lr-f"><span>Считать в</span>' +
+        '<select data-lr="unit">' +
+          '<option value="surah"' + (L.unit === "surah" ? " selected" : "") + '>сурах и аятах</option>' +
+          '<option value="page"' + (L.unit === "page" ? " selected" : "") + '>страницах Мусхафа</option>' +
+        '</select></label>' +
+      '<button class="lr-btn primary" data-lr="add">＋ Записать чтение</button>' +
+      (selN ? '<button class="lr-btn accent" data-lr="bulk">Отметить выбранным · ' + selN + '</button>' : "") +
+      '<button class="lr-btn" data-lr="export">Выгрузить CSV</button>' +
+      '<button class="lr-btn" data-lr="undo"' + (L.undo ? "" : " disabled") + '>Вернуть</button>' +
+      '<button class="lr-btn" data-lr="refresh">Обновить</button>' +
+      '<button class="lr-btn ic" data-lr="sound" title="Звук">' + (L.sound ? "🔊" : "🔇") + '</button>' +
+      '<span class="lr-legend">' +
+        Object.keys(RES).map(function (k) {
+          return '<i class="lr-lg ' + RES[k].cls + '">' + RES[k].glyph + " " + RES[k].label + '</i>';
+        }).join("") +
+      '</span>' +
+    '</div>';
+  }
+
+  function logHTML() {
+    var list = filtered(), s = stats(list);
+    var studs = (S().students || []).filter(function (x) { return !x.archived; });
+    var allSel = list.length && list.every(function (r) { return L.sel[r.id]; });
+    var selN = Object.keys(L.sel).filter(function (k) { return L.sel[k]; }).length;
+
+    return '<div class="lr-log" id="lrLog">' +
+      '<div class="lr-stats">' +
+        '<div class="lr-st"><b>' + s.total + '</b><span>' + pl(s.total, ["запись", "записи", "записей"]) + '</span></div>' +
+        '<div class="lr-st ok"><b>' + s.passed + '</b><span>сдала</span></div>' +
+        '<div class="lr-st warn"><b>' + s.retake + '</b><span>пересдача</span></div>' +
+        '<div class="lr-st bad"><b>' + s.failed + '</b><span>не сдала</span></div>' +
+        '<div class="lr-st cy"><b>' + s.ayahs + '</b><span>аятов</span></div>' +
+        '<div class="lr-st am"><b>' + s.pages + '</b><span>страниц</span></div>' +
+        '<div class="lr-st vi"><b>' + s.people + '</b><span>' + pl(s.people, ["ученица", "ученицы", "учениц"]) + '</span></div>' +
+      '</div>' +
+      '<div class="lr-filters">' +
+        '<input class="lr-inp" data-lr="q" placeholder="Поиск: имя, сура, страница, заметка" value="' + E(L.q) + '">' +
+        '<select class="lr-sel" data-lr="student"><option value="">Все ученицы</option>' +
+          studs.map(function (x) { return '<option value="' + E(x.id) + '"' + (L.student === x.id ? " selected" : "") + '>' + E(x.name) + '</option>'; }).join("") +
+        '</select>' +
+        '<select class="lr-sel" data-lr="result"><option value="">Любой итог</option>' +
+          Object.keys(RES).map(function (k) { return '<option value="' + k + '"' + (L.result === k ? " selected" : "") + '>' + RES[k].label + '</option>'; }).join("") +
+        '</select>' +
+        '<select class="lr-sel" data-lr="kind"><option value="">Сдача и повторение</option>' +
+          Object.keys(KIND).map(function (k) { return '<option value="' + k + '"' + (L.kind === k ? " selected" : "") + '>' + KIND[k] + '</option>'; }).join("") +
+        '</select>' +
+        '<select class="lr-sel" data-lr="sort">' +
+          [["date_desc", "Сначала новые"], ["date_asc", "Сначала старые"], ["student", "По ученице"], ["result", "Сначала проблемные"]]
+            .map(function (o) { return '<option value="' + o[0] + '"' + (L.sort === o[0] ? " selected" : "") + '>' + o[1] + '</option>'; }).join("") +
+        '</select>' +
+        '<label class="lr-tg"><input type="checkbox" data-lr="trouble"' + (L.trouble ? " checked" : "") + '><i></i><span>только проблемы</span></label>' +
+        (L.day ? '<button class="lr-chip" data-lr="clearday">' + human(L.day) + ' ✕</button>' : "") +
+      '</div>' +
+      (selN ? '<div class="lr-bulk"><b>Выбрано ' + selN + '</b>' +
+        '<button class="lr-btn danger" data-lr="delsel">Удалить выбранные</button>' +
+        '<button class="lr-btn" data-lr="unsel">Снять выделение</button></div>' : "") +
+      '<div class="lr-tablewrap">' +
+        '<table class="lr-table"><thead><tr>' +
+          '<th class="lr-ck"><input type="checkbox" data-lr="selall"' + (allSel ? " checked" : "") + '></th>' +
+          '<th>Дата</th><th>Ученица</th><th>Что читала</th><th>Объём</th><th>Тип</th><th>Итог</th><th></th>' +
+        '</tr></thead><tbody>' +
+        (list.length ? list.map(function (r) {
+          var st = student(r.student_id);
+          return '<tr class="' + RES[r.result].cls + (L.sel[r.id] ? " sel" : "") + '">' +
+            '<td class="lr-ck"><input type="checkbox" data-lr="selrow" data-id="' + r.id + '"' + (L.sel[r.id] ? " checked" : "") + '></td>' +
+            '<td class="lr-d">' + shortDay(r.day) + '</td>' +
+            '<td class="lr-s"><span class="avatar sm">' + E(ini(sname(r.student_id))) + '</span>' +
+              '<span><b>' + E(sname(r.student_id)) + '</b>' + (st && st.group ? '<small>' + E(st.group) + '</small>' : "") + '</span></td>' +
+            '<td class="lr-r"><button data-lr="edit" data-id="' + r.id + '">' + E(rangeText(r)) + '</button>' +
+              (r.note ? '<small>' + E(r.note) + '</small>' : "") + '</td>' +
+            '<td class="lr-a">' + amount(r) + ' <i>' + unitWord(r, amount(r)) + '</i></td>' +
+            '<td class="lr-k"><span class="lr-kind ' + r.kind + '">' + (r.kind === "review" ? "повтор" : "сдача") + '</span></td>' +
+            '<td class="lr-res"><span class="lr-pill ' + RES[r.result].cls + '">' + RES[r.result].glyph + " " + RES[r.result].short + '</span></td>' +
+            '<td class="lr-act"><button class="lr-x" data-lr="del" data-id="' + r.id + '" title="Удалить">✕</button></td>' +
+          '</tr>';
+        }).join("") : '<tr><td colspan="8"><div class="lr-empty">Записей нет. Нажми «＋ Записать чтение» или кликни клетку в сетке посещения.</div></td></tr>') +
+        '</tbody></table>' +
+      '</div>' +
+    '</div>';
+  }
+
+  /* ---------- маркеры в сетке ---------- */
+  function decorateCells(force) {
+    var cells = document.querySelectorAll(".att-cell");
+    for (var i = 0; i < cells.length; i++) {
+      var c = cells[i];
+      if (!force && c.__lrV === L.ver) continue;
+      c.__lrV = L.ver;
+      var old = c.querySelector(".lr-dot");
+      if (old) old.remove();
+      var recs = L.byKey[c.dataset.sid + "|" + c.dataset.day];
+      if (!recs || !recs.length) { c.classList.remove("lr-has"); continue; }
+      c.classList.add("lr-has");
+      var worst = recs[0].result;
+      var d = document.createElement("span");
+      d.className = "lr-dot " + RES[worst].cls;
+      d.textContent = recs.length > 1 ? recs.length : RES[worst].glyph;
+      c.appendChild(d);
+      c.title = sname(c.dataset.sid) + " · " + recs.map(function (r) { return rangeText(r) + " — " + RES[r.result].label; }).join("; ");
+    }
+  }
+
+  /* ----------.drawer ---------- */
+  function openCell(sid, day) {
+    L.drawer = { type: "cell", sid: sid, day: day };
+    L.form = null; L.dlast = ""; drawDrawer();
+  }
+  function openStudent(sid) {
+    L.drawer = { type: "student", sid: sid };
+    L.dlast = ""; drawDrawer();
+  }
+  function newForm(sid, day, preset) {
+    var m = L.memo[L.unit];
+    L.form = Object.assign({
+      id: null, student_id: sid || ((S().students || [])[0] || {}).id, day: day || todayKey(),
+      unit: L.unit, kind: "new", result: "passed", note: "",
+      surah: 1, from_ayah: 1, to_ayah: 7, from_page: 1, to_page: 1
+    }, L.unit === "page"
+      ? { from_page: m.from || 1, to_page: m.to || 1 }
+      : { surah: m.surah || 1, from_ayah: m.from || 1, to_ayah: m.to || 7 }, preset || {});
+  }
+  function openAdd(sid, day) {
+    newForm(sid, day);
+    L.drawer = { type: "form" };
+    L.dlast = ""; drawDrawer();
+  }
+  function openEdit(id) {
+    var r = L.recs.find(function (x) { return x.id === id; });
+    if (!r) return;
+    L.form = Object.assign({}, r, { note: r.note || "" });
+    L.drawer = { type: "form" };
+    L.dlast = ""; drawDrawer();
+  }
+  function openBulk() {
+    var a = att();
+    var ids = a ? Object.keys(a.sel || {}).filter(function (k) { return a.sel[k]; }) : [];
+    if (!ids.length) { say("Сначала отметь учениц галочками в сетке", "info"); return; }
+    newForm(ids[0], (a && a.bulkDay) || todayKey());
+    L.drawer = { type: "bulk", ids: ids };
+    L.dlast = ""; drawDrawer();
+  }
+  function close() {
+    L.drawer = null; L.form = null;
+    try { window.closeDrawer(); } catch (e) {}
+  }
+
+  function formHTML(title, sub, actionLabel, actionAttr) {
+    var f = L.form;
+    var isPage = f.unit === "page";
+    var mx = isPage ? 604 : ayahMax(f.surah);
+    var preview = normalize(f);
+    var studs = (S().students || []).filter(function (x) { return !x.archived; });
+
+    return '<button class="drawer-x" data-lr="close">✕</button>' +
+      '<h3>' + E(title) + '</h3>' +
+      '<p class="drawer-note">' + E(sub) + '</p>' +
+      '<div class="lr-form">' +
+        (L.drawer.type === "bulk"
+          ? '<div class="lr-bulkwho"><b>' + L.drawer.ids.length + " " + pl(L.drawer.ids.length, ["ученица", "ученицы", "учениц"]) + '</b>' +
+            '<span>' + E(L.drawer.ids.slice(0, 6).map(sname).join(", ")) + (L.drawer.ids.length > 6 ? "…" : "") + '</span></div>'
+          : '<label class="field">Ученица<select data-lr="f" data-k="student_id">' +
+              studs.map(function (x) { return '<option value="' + E(x.id) + '"' + (f.student_id === x.id ? " selected" : "") + '>' + E(x.name) + '</option>'; }).join("") +
+            '</select></label>') +
+        '<label class="field">Дата<input type="date" data-lr="f" data-k="day" value="' + E(f.day) + '"></label>' +
+        '<div class="lr-seg wide">' +
+          '<button class="lr-seg-b' + (!isPage ? " on" : "") + '" data-lr="funit" data-v="surah">Сура и аяты</button>' +
+          '<button class="lr-seg-b' + (isPage ? " on" : "") + '" data-lr="funit" data-v="page">Страницы</button>' +
+        '</div>' +
+        (isPage
+          ? '<div class="lr-two">' +
+              '<label class="field">Со страницы<input type="number" min="1" max="604" data-lr="f" data-k="from_page" value="' + f.from_page + '"></label>' +
+              '<label class="field">По страницу<input type="number" min="1" max="604" data-lr="f" data-k="to_page" value="' + f.to_page + '"></label>' +
+            '</div>'
+          : '<label class="field">Сура<select data-lr="f" data-k="surah">' +
+              (function () { var o = ""; for (var i = 1; i <= 114; i++) o += '<option value="' + i + '"' + (f.surah === i ? " selected" : "") + '>' + i + ". " + E(surahName(i)) + '</option>'; return o; })() +
+            '</select></label>' +
+            '<div class="lr-two">' +
+              '<label class="field">С аята<input type="number" min="1" max="' + mx + '" data-lr="f" data-k="from_ayah" value="' + f.from_ayah + '"></label>' +
+              '<label class="field">По аят<input type="number" min="1" max="' + mx + '" data-lr="f" data-k="to_ayah" value="' + f.to_ayah + '"></label>' +
+            '</div>') +
+        '<div class="lr-preview" id="lrPrev"><b>' + E(rangeText(preview)) + '</b><span>' + amount(preview) + " " + unitWord(preview, amount(preview)) + " · всего в " + (isPage ? "Мусхафе 604 стр." : "суре " + mx + " аятов") + '</span></div>' +
+        '<div class="lr-seg wide">' +
+          '<button class="lr-seg-b' + (f.kind === "new" ? " on" : "") + '" data-lr="fkind" data-v="new">Новая сдача</button>' +
+          '<button class="lr-seg-b' + (f.kind === "review" ? " on" : "") + '" data-lr="fkind" data-v="review">Повторение</button>' +
+        '</div>' +
+        '<div class="lr-results">' + Object.keys(RES).map(function (k) {
+          return '<button class="lr-res-b ' + RES[k].cls + (f.result === k ? " on" : "") + '" data-lr="fresult" data-v="' + k + '">' +
+            '<i>' + RES[k].glyph + '</i><span>' + RES[k].label + '</span></button>';
+        }).join("") + '</div>' +
+        '<label class="field">Заметка<textarea rows="2" maxlength="240" data-lr="f" data-k="note" placeholder="Например: читала по мусхафу, ошибки в 3 аяте">' + E(f.note) + '</textarea></label>' +
+        '<div class="lr-drow">' +
+          '<button class="btn primary" data-lr="' + actionAttr + '"' + (L.busy ? " disabled" : "") + '>' + (L.busy ? "Сохраняю…" : actionLabel) + '</button>' +
+          (f.id ? '<button class="btn ghost" data-lr="del" data-id="' + f.id + '">Удалить</button>' : "") +
+          '<button class="btn ghost" data-lr="close">Отмена</button>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function drawerHTML() {
+    if (!L.drawer) return "";
+    if (L.drawer.type === "form") {
+      return formHTML(L.form.id ? "Изменить запись" : "Записать чтение", "Что читала ученица и с каким итогом", L.form.id ? "Сохранить" : "Записать", "save");
+    }
+    if (L.drawer.type === "bulk") {
+      return formHTML("Отметить чтение группе", "Одна запись будет создана для каждой выбранной ученицы", "Отметить всем", "bulksave");
+    }
+    if (L.drawer.type === "cell") {
+      var sid = L.drawer.sid, day = L.drawer.day;
+      var recs = (L.byKey[sid + "|" + day] || []).slice().sort(function (a, b) { return (RANK[b.result] || 0) - (RANK[a.result] || 0); });
+      var a = att();
+      var mark = a && a.marks ? a.marks[sid + "|" + day] : null;
+      var cur = mark ? mark.status : "";
+      var ATT = { present: ["Присутствовала", "ok"], excused: ["Уважительная", "warn"], absent: ["Отсутствовала", "bad"] };
+      return '<button class="drawer-x" data-lr="close">✕</button>' +
+        '<h3>' + E(sname(sid)) + '</h3>' +
+        '<p class="drawer-note">' + E(human(day)) + '</p>' +
+        '<div class="lr-attrow">' + Object.keys(ATT).map(function (k) {
+          return '<button class="lr-att ' + ATT[k][1] + (cur === k ? " on" : "") + '" data-lr="att" data-v="' + k + '">' + ATT[k][0] + '</button>';
+        }).join("") +
+        '<button class="lr-att none' + (!cur ? " on" : "") + '" data-lr="att" data-v="">Не отмечено</button></div>' +
+        '<div class="lr-dayhead"><b>Чтения за день</b>' +
+          '<button class="lr-btn primary sm" data-lr="addhere">＋ Добавить</button></div>' +
+        (recs.length
+          ? '<div class="lr-daylist">' + recs.map(function (r) {
+              return '<div class="lr-dayitem ' + RES[r.result].cls + '">' +
+                '<span class="lr-pill ' + RES[r.result].cls + '">' + RES[r.result].glyph + '</span>' +
+                '<button class="lr-daymain" data-lr="edit" data-id="' + r.id + '">' +
+                  '<b>' + E(rangeText(r)) + '</b>' +
+                  '<small>' + amount(r) + " " + unitWord(r, amount(r)) + " · " + (r.kind === "review" ? "повторение" : "новая сдача") + " · " + RES[r.result].label + '</small>' +
+                  (r.note ? '<i>' + E(r.note) + '</i>' : "") +
+                '</button>' +
+                '<button class="lr-x" data-lr="del" data-id="' + r.id + '">✕</button>' +
+              '</div>';
+            }).join("") + '</div>'
+          : '<div class="lr-empty">В этот день чтений не записано.</div>') +
+        '<div class="lr-quick"><span>Быстро отметить последнее</span>' +
+          Object.keys(RES).map(function (k) {
+            return '<button class="lr-res-b sm ' + RES[k].cls + '" data-lr="quick" data-v="' + k + '"><i>' + RES[k].glyph + '</i><span>' + RES[k].label + '</span></button>';
+          }).join("") +
+        '</div>';
+    }
+    if (L.drawer.type === "student") {
+      var sid2 = L.drawer.sid;
+      var mine = L.recs.filter(function (r) { return r.student_id === sid2; });
+      var s = stats(mine);
+      var a2 = att();
+      var attCounts = { present: 0, excused: 0, absent: 0 };
+      if (a2 && a2.marks) {
+        Object.keys(a2.marks).forEach(function (k) {
+          if (k.indexOf(sid2 + "|") === 0) { var st = a2.marks[k].status; if (attCounts[st] !== undefined) attCounts[st]++; }
+        });
+      }
+      var byRes = mine.slice().sort(function (x, y) { return x.day < y.day ? 1 : -1; });
+      return '<button class="drawer-x" data-lr="close">✕</button>' +
+        '<h3>' + E(sname(sid2)) + '</h3>' +
+        '<p class="drawer-note">' + E((student(sid2) || {}).group || "без группы") + " · " + E(String(L.month).slice(0, 7)) + '</p>' +
+        '<div class="lr-sum">' +
+          '<div class="lr-s2 ok"><b>' + attCounts.present + '</b><span>уроков была</span></div>' +
+          '<div class="lr-s2 warn"><b>' + attCounts.excused + '</b><span>уважительных</span></div>' +
+          '<div class="lr-s2 bad"><b>' + attCounts.absent + '</b><span>пропусков</span></div>' +
+          '<div class="lr-s2"><b>' + s.total + '</b><span>записей чтений</span></div>' +
+        '</div>' +
+        '<div class="lr-sum">' +
+          '<div class="lr-s2 ok"><b>' + s.passed + '</b><span>сдала</span></div>' +
+          '<div class="lr-s2 warn"><b>' + s.retake + '</b><span>пересдача</span></div>' +
+          '<div class="lr-s2 bad"><b>' + s.failed + '</b><span>не сдала</span></div>' +
+          '<div class="lr-s2 cy"><b>' + (s.pages || s.ayahs) + '</b><span>' + (s.pages ? "страниц" : "аятов") + '</span></div>' +
+        '</div>' +
+        '<div class="lr-dayhead"><b>История чтений</b><button class="lr-btn primary sm" data-lr="addstud">＋ Добавить</button></div>' +
+        (byRes.length
+          ? '<div class="lr-daylist tall">' + byRes.map(function (r) {
+              return '<div class="lr-dayitem ' + RES[r.result].cls + '">' +
+                '<span class="lr-pill ' + RES[r.result].cls + '">' + RES[r.result].glyph + '</span>' +
+                '<button class="lr-daymain" data-lr="edit" data-id="' + r.id + '">' +
+                  '<b>' + E(rangeText(r)) + '</b><small>' + shortDay(r.day) + " · " + amount(r) + " " + unitWord(r, amount(r)) + " · " + RES[r.result].label + '</small>' +
+                  (r.note ? '<i>' + E(r.note) + '</i>' : "") +
+                '</button></div>';
+            }).join("") + '</div>'
+          : '<div class="lr-empty">Записей за месяц нет.</div>');
+    }
+    return "";
+  }
+
+  function drawDrawer() {
+    if (!L.drawer) return;
+    var html = drawerHTML();
+    if (html === L.dlast) return;
+    L.dlast = html;
+    try { openDrawer(html); } catch (e) {}
+  }
+
+  function updatePreview() {
+    var el = document.getElementById("lrPrev");
+    if (!el || !L.form) return;
+    var p = normalize(L.form);
+    var mx = L.form.unit === "page" ? 604 : ayahMax(L.form.surah);
+    el.innerHTML = '<b>' + E(rangeText(p)) + '</b><span>' + amount(p) + " " + unitWord(p, amount(p)) +
+      " · всего в " + (L.form.unit === "page" ? "Мусхафе 604 стр." : "суре " + mx + " аятов") + '</span>';
+  }
+
+  /* ---------- синхронизация с сеткой посещения ---------- */
+  function sync() {
+    var page = document.querySelector(".att-page");
+    if (!page) return;
+    var a = att();
+    if (a && a.month && a.month !== L.month) { load(true); return; }
+
+    var bar = document.getElementById("lrBar");
+    if (!bar) {
+      var anchor = page.querySelector(".att-bar");
+      bar = document.createElement("div");
+      bar.id = "lrBarWrap";
+      if (anchor && anchor.nextSibling) page.insertBefore(bar, anchor.nextSibling);
+      else page.appendChild(bar);
+    }
+    var wrap = document.getElementById("lrBarWrap");
+    if (wrap) {
+      var bh = barHTML();
+      if (wrap.__h !== bh) { wrap.__h = bh; wrap.innerHTML = bh; }
+    }
+
+    var gridEls = page.querySelectorAll(".att-scroll, .att-legend, .att-bulk, .att-help, .att-loading");
+    var log = document.getElementById("lrLog");
+
+    if (L.mode === "log") {
+      for (var i = 0; i < gridEls.length; i++) gridEls[i].style.display = "none";
+      if (!log) {
+        log = document.createElement("div");
+        log.id = "lrLogWrap";
+        page.appendChild(log);
+      }
+      var lw = document.getElementById("lrLogWrap");
+      var lh = logHTML();
+      if (lw && lw.__h !== lh) { lw.__h = lh; lw.innerHTML = lh; }
+    } else {
+      for (var j = 0; j < gridEls.length; j++) gridEls[j].style.display = "";
+      var lw2 = document.getElementById("lrLogWrap");
+      if (lw2) lw2.remove();
+      decorateCells(false);
+    }
+  }
+
+  /* ---------- наблюдатель за перерисовкой сетки ---------- */
+  var mo = null, moTarget = null, applying = false;
+  function watch() {
+    var root = document.getElementById("attRoot");
+    if (!root) { if (mo) { mo.disconnect(); mo = null; moTarget = null; } return; }
+    if (moTarget === root) return;
+    if (mo) mo.disconnect();
+    moTarget = root;
+    mo = new MutationObserver(function () {
+      if (applying) return;
+      applying = true;
+      try { sync(); } catch (e) {}
+      setTimeout(function () { applying = false; }, 0);
+    });
+    mo.observe(root, { childList: true });
+    sync();
+  }
+
+  function attachRealtime() {
+    if (L.chan || !staff()) return;
+    try {
+      L.chan = client.channel("hifz-lessons-sync")
+        .on("postgres_changes", { event: "*", schema: "public", table: "hifz_lesson_records" }, function (p) {
+          var row = p.new && p.new.id ? p.new : p.old;
+          if (!row || !row.day) return;
+          if (row.day < L.month || row.day > monthEnd(L.month)) return;
+          if (p.eventType === "DELETE") L.recs = L.recs.filter(function (x) { return x.id !== row.id; });
+          else {
+            var i = L.recs.findIndex(function (x) { return x.id === p.new.id; });
+            if (i >= 0) L.recs[i] = p.new; else L.recs.unshift(p.new);
+          }
+          reindex(); L.last = ""; sync();
+          if (L.drawer) { L.dlast = ""; drawDrawer(); }
+        }).subscribe();
+    } catch (e) {}
+  }
+
+  /* ---------- стили ---------- */
+  if (!document.getElementById("lr-css")) {
+    var st = document.createElement("style");
+    st.id = "lr-css";
+    st.textContent = [
+      ".lr-bar{--ok:var(--green,#177a4c);--warn:var(--amber,#9c6a0d);--bad:var(--red,#b03e2e);",
+      "  display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:11px 12px;margin-bottom:12px;",
+      "  border:1px solid var(--line);border-radius:var(--r-l,18px);background:var(--surface);box-shadow:var(--shadow-s)}",
+      ".lr-seg{display:inline-flex;border:1px solid var(--line2);border-radius:11px;overflow:hidden;background:var(--surface2)}",
+      ".lr-seg.wide{display:flex;width:100%}",
+      ".lr-seg-b{border:0;background:transparent;cursor:pointer;font:inherit;font-weight:800;font-size:12px;",
+      "  padding:8px 14px;color:var(--muted);transition:.15s;flex:1;white-space:nowrap}",
+      ".lr-seg-b:hover{color:var(--ink);background:var(--surface)}",
+      ".lr-seg-b.on{background:linear-gradient(160deg,var(--primary2,#148a63),var(--primary,#0e6b4e));color:#fff}",
+      ".lr-f{display:inline-flex;align-items:center;gap:7px;font-size:11px;font-weight:800;color:var(--muted)}",
+      ".lr-f select,.lr-sel{font:inherit;font-size:12px;font-weight:700;padding:8px 10px;min-height:36px;",
+      "  border-radius:10px;border:1px solid var(--line2);background:var(--surface2);color:var(--ink)}",
+      ".lr-f select:focus,.lr-sel:focus,.lr-inp:focus{outline:none;border-color:var(--primary);background:var(--surface)}",
+      ".lr-btn{border:1px solid var(--line2);background:var(--surface);color:var(--ink);cursor:pointer;font:inherit;",
+      "  font-weight:700;font-size:12px;padding:8px 13px;min-height:36px;border-radius:10px;transition:.15s;white-space:nowrap}",
+      ".lr-btn:hover:not(:disabled){border-color:var(--primary);color:var(--primary)}",
+      ".lr-btn:disabled{opacity:.45;cursor:not-allowed}",
+      ".lr-btn.sm{min-height:30px;padding:5px 10px;font-size:11px}",
+      ".lr-btn.ic{padding:8px 10px}",
+      ".lr-btn.primary{background:linear-gradient(160deg,var(--primary2,#148a63),var(--primary,#0e6b4e));color:#fff;border-color:transparent}",
+      ".lr-btn.primary:hover{filter:brightness(1.07);color:#fff}",
+      ".lr-btn.accent{background:var(--accent-soft);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 34%,var(--line))}",
+      ".lr-btn.danger{background:var(--red-soft);color:var(--bad);border-color:color-mix(in srgb,var(--bad) 34%,var(--line))}",
+      ".lr-legend{display:inline-flex;gap:6px;margin-left:auto;flex-wrap:wrap}",
+      ".lr-lg{font-style:normal;font-size:10.5px;font-weight:800;padding:4px 9px;border-radius:999px;border:1px solid var(--line)}",
+      ".lr-lg.ok{color:var(--ok);background:var(--green-soft);border-color:color-mix(in srgb,var(--ok) 26%,var(--line))}",
+      ".lr-lg.warn{color:var(--warn);background:var(--amber-soft);border-color:color-mix(in srgb,var(--warn) 26%,var(--line))}",
+      ".lr-lg.bad{color:var(--bad);background:var(--red-soft);border-color:color-mix(in srgb,var(--bad) 26%,var(--line))}",
+      /* маркер в клетке */
+      ".att-cell{position:relative}",
+      ".lr-dot{position:absolute;left:1px;bottom:1px;min-width:11px;height:11px;padding:0 2px;border-radius:5px;",
+      "  font-size:7.5px;font-weight:800;line-height:11px;text-align:center;color:#fff;pointer-events:none;",
+      "  box-shadow:0 0 0 1.5px var(--surface)}",
+      ".lr-dot.ok{background:var(--green,#177a4c)}.lr-dot.warn{background:var(--amber,#9c6a0d)}.lr-dot.bad{background:var(--red,#b03e2e)}",
+      ".att-cell.unset.lr-has{border-style:solid;border-color:var(--line2);background:var(--surface3)}",
+      /* журнал */
+      ".lr-log{--ok:var(--green,#177a4c);--warn:var(--amber,#9c6a0d);--bad:var(--red,#b03e2e)}",
+      ".lr-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px;margin-bottom:12px}",
+      ".lr-st{padding:11px 13px;border-radius:13px;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow-s)}",
+      ".lr-st b{display:block;font-family:var(--font-display,serif);font-size:22px;line-height:1.1;color:var(--muted)}",
+      ".lr-st span{display:block;font-size:10.5px;font-weight:700;color:var(--muted);margin-top:2px}",
+      ".lr-st.ok b{color:var(--ok)}.lr-st.warn b{color:var(--warn)}.lr-st.bad b{color:var(--bad)}",
+      ".lr-st.cy b{color:var(--cyan,#146b74)}.lr-st.am b{color:var(--accent,#a97a26)}.lr-st.vi b{color:var(--violet,#655aa8)}",
+      ".lr-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}",
+      ".lr-inp{flex:2;min-width:180px;font:inherit;font-size:12.5px;font-weight:600;padding:8px 11px;min-height:36px;",
+      "  border-radius:10px;border:1px solid var(--line2);background:var(--surface2);color:var(--ink)}",
+      ".lr-tg{display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:11.5px;font-weight:700;color:var(--muted);",
+      "  border:1px solid var(--line2);background:var(--surface2);padding:7px 10px;border-radius:10px;white-space:nowrap}",
+      ".lr-tg input{position:absolute;opacity:0;width:1px;height:1px;min-height:0}",
+      ".lr-tg i{width:28px;height:16px;border-radius:8px;background:var(--line2);position:relative;transition:.18s;flex:none}",
+      ".lr-tg i::after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:.18s}",
+      ".lr-tg input:checked+i{background:var(--primary)}",
+      ".lr-tg input:checked+i::after{transform:translateX(12px)}",
+      ".lr-chip{border:1px solid color-mix(in srgb,var(--accent) 36%,var(--line));background:var(--accent-soft);color:var(--accent);",
+      "  cursor:pointer;font:inherit;font-weight:800;font-size:11.5px;padding:7px 11px;border-radius:999px}",
+      ".lr-bulk{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:9px 12px;margin-bottom:10px;border-radius:12px;",
+      "  background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line))}",
+      ".lr-bulk b{font-size:12px;font-weight:800;color:var(--accent)}",
+      ".lr-tablewrap{overflow:auto;max-height:min(60vh,600px);border:1px solid var(--line);border-radius:var(--r-l,18px);",
+      "  background:var(--surface);box-shadow:var(--shadow-s);contain:layout paint}",
+      ".lr-tablewrap{scrollbar-width:thin;scrollbar-color:var(--line2) var(--surface2)}",
+      ".lr-tablewrap::-webkit-scrollbar{width:12px;height:12px}",
+      ".lr-tablewrap::-webkit-scrollbar-track{background:var(--surface2)}",
+      ".lr-tablewrap::-webkit-scrollbar-thumb{background:var(--line2);border-radius:9px;border:3px solid var(--surface2)}",
+      ".lr-tablewrap::-webkit-scrollbar-thumb:hover{background:var(--accent)}",
+      ".lr-table{border-collapse:separate;border-spacing:0;width:100%;min-width:720px}",
+      ".lr-table thead th{position:sticky;top:0;z-index:2;background:var(--surface2);text-align:left;",
+      "  font-size:10.5px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);",
+      "  padding:10px 11px;border-bottom:1px solid var(--line2);white-space:nowrap}",
+      ".lr-table td{padding:9px 11px;border-bottom:1px solid var(--line);vertical-align:middle;font-size:12.5px}",
+      ".lr-table tbody tr:hover{background:var(--surface2)}",
+      ".lr-table tbody tr.sel{background:color-mix(in srgb,var(--accent) 8%,var(--surface))}",
+      ".lr-ck{width:34px}.lr-ck input{width:15px;height:15px;min-height:0;accent-color:var(--primary);cursor:pointer}",
+      ".lr-d{font-family:var(--font-display,serif);font-size:13px;color:var(--muted);white-space:nowrap}",
+      ".lr-s{display:flex;align-items:center;gap:8px;min-width:150px}",
+      ".lr-s b{display:block;font-size:12.5px;font-weight:800}",
+      ".lr-s small{display:block;font-size:10px;font-weight:600;color:var(--muted)}",
+      ".lr-r button{border:0;background:transparent;cursor:pointer;font:inherit;font-weight:800;font-size:12.5px;color:var(--ink);text-align:left;padding:0}",
+      ".lr-r button:hover{color:var(--primary)}",
+      ".lr-r small{display:block;font-size:10.5px;font-weight:600;color:var(--muted);margin-top:2px}",
+      ".lr-a{white-space:nowrap;font-weight:800}.lr-a i{font-style:normal;font-size:10px;font-weight:600;color:var(--muted)}",
+      ".lr-kind{font-size:10px;font-weight:800;padding:3px 8px;border-radius:7px;background:var(--surface3);color:var(--muted)}",
+      ".lr-kind.review{background:color-mix(in srgb,var(--violet,#655aa8) 14%,var(--surface));color:var(--violet,#655aa8)}",
+      ".lr-kind.new{background:var(--primary-soft);color:var(--primary)}",
+      ".lr-pill{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:800;padding:4px 9px;border-radius:999px;white-space:nowrap}",
+      ".lr-pill.ok{background:var(--green-soft);color:var(--ok)}.lr-pill.warn{background:var(--amber-soft);color:var(--warn)}",
+      ".lr-pill.bad{background:var(--red-soft);color:var(--bad)}",
+      ".lr-x{width:26px;height:26px;border-radius:8px;border:1px solid var(--line2);background:var(--surface);",
+      "  cursor:pointer;color:var(--muted);font-size:10px;flex:none}",
+      ".lr-x:hover{border-color:var(--bad);color:var(--bad)}",
+      ".lr-empty{padding:22px;text-align:center;font-size:12.5px;font-weight:600;color:var(--muted);line-height:1.6}",
+      /* формы и抽屉 */
+      ".lr-form{display:flex;flex-direction:column;gap:12px;margin-top:6px}",
+      ".lr-two{display:flex;gap:12px}.lr-two .field{flex:1}",
+      ".lr-preview{padding:11px 13px;border-radius:12px;background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 24%,var(--line))}",
+      ".lr-preview b{display:block;font-family:var(--font-display,serif);font-size:15px;color:var(--primary)}",
+      ".lr-preview span{display:block;font-size:11px;font-weight:700;color:var(--muted);margin-top:3px}",
+      ".lr-results{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}",
+      ".lr-res-b{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 8px;border-radius:13px;cursor:pointer;",
+      "  border:1px solid var(--line2);background:var(--surface2);font:inherit;font-weight:800;font-size:11.5px;color:var(--ink);transition:.15s}",
+      ".lr-res-b i{font-style:normal;width:26px;height:26px;border-radius:9px;display:grid;place-items:center;font-size:13px;color:#fff;background:var(--line2)}",
+      ".lr-res-b.ok i{background:var(--green,#177a4c)}.lr-res-b.warn i{background:var(--amber,#9c6a0d)}.lr-res-b.bad i{background:var(--red,#b03e2e)}",
+      ".lr-res-b:hover{transform:translateY(-2px);border-color:var(--primary)}",
+      ".lr-res-b.on{border-color:var(--primary);background:var(--primary-soft);box-shadow:inset 0 0 0 1px var(--primary)}",
+      ".lr-res-b.sm{flex-direction:row;padding:8px 11px;font-size:11px}",
+      ".lr-res-b.sm i{width:20px;height:20px;font-size:11px;border-radius:7px}",
+      ".lr-drow{display:flex;gap:9px;flex-wrap:wrap}.lr-drow .btn{flex:1;min-width:120px}",
+      ".lr-bulkwho{padding:10px 12px;border-radius:12px;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line))}",
+      ".lr-bulkwho b{display:block;font-size:13px;font-weight:800;color:var(--accent)}",
+      ".lr-bulkwho span{display:block;font-size:11px;font-weight:600;color:var(--muted);margin-top:2px}",
+      ".lr-attrow{display:grid;grid-template-columns:repeat(2,1fr);gap:7px;margin-bottom:16px}",
+      ".lr-att{border:1px solid var(--line2);background:var(--surface2);cursor:pointer;font:inherit;font-weight:800;font-size:11.5px;",
+      "  padding:10px;border-radius:11px;color:var(--muted);transition:.15s}",
+      ".lr-att.ok.on{background:var(--green-soft);color:var(--ok);border-color:var(--ok)}",
+      ".lr-att.warn.on{background:var(--amber-soft);color:var(--warn);border-color:var(--warn)}",
+      ".lr-att.bad.on{background:var(--red-soft);color:var(--bad);border-color:var(--bad)}",
+      ".lr-att.none.on{background:var(--surface3);color:var(--ink);border-color:var(--line2)}",
+      ".lr-att:hover{border-color:var(--primary)}",
+      ".lr-dayhead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:9px}",
+      ".lr-dayhead b{font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--muted)}",
+      ".lr-daylist{display:flex;flex-direction:column;gap:6px;max-height:38vh;overflow-y:auto;padding-right:3px}",
+      ".lr-daylist.tall{max-height:44vh}",
+      ".lr-daylist{scrollbar-width:thin;scrollbar-color:var(--line2) var(--surface2)}",
+      ".lr-daylist::-webkit-scrollbar{width:9px}",
+      ".lr-daylist::-webkit-scrollbar-track{background:var(--surface2);border-radius:7px}",
+      ".lr-daylist::-webkit-scrollbar-thumb{background:var(--line2);border-radius:7px;border:2px solid var(--surface2)}",
+      ".lr-daylist::-webkit-scrollbar-thumb:hover{background:var(--accent)}",
+      ".lr-dayitem{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:12px;background:var(--surface2);border:1px solid var(--line)}",
+      ".lr-dayitem.ok{border-color:color-mix(in srgb,var(--green,#177a4c) 26%,var(--line))}",
+      ".lr-dayitem.warn{border-color:color-mix(in srgb,var(--amber,#9c6a0d) 30%,var(--line))}",
+      ".lr-dayitem.bad{border-color:color-mix(in srgb,var(--red,#b03e2e) 30%,var(--line))}",
+      ".lr-daymain{flex:1;min-width:0;border:0;background:transparent;cursor:pointer;font:inherit;text-align:left;padding:0}",
+      ".lr-daymain b{display:block;font-size:12.5px;font-weight:800}",
+      ".lr-daymain small{display:block;font-size:10.5px;font-weight:600;color:var(--muted);margin-top:2px}",
+      ".lr-daymain i{display:block;font-style:normal;font-size:10.5px;color:var(--faint);margin-top:2px}",
+      ".lr-daymain:hover b{color:var(--primary)}",
+      ".lr-quick{margin-top:16px;padding-top:14px;border-top:1px solid var(--line);display:flex;gap:7px;flex-wrap:wrap;align-items:center}",
+      ".lr-quick>span{width:100%;font-size:10.5px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);margin-bottom:2px}",
+      ".lr-quick .lr-res-b{flex:1;min-width:96px}",
+      ".lr-sum{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-bottom:9px}",
+      ".lr-s2{padding:10px;border-radius:12px;background:var(--surface2);border:1px solid var(--line);text-align:center}",
+      ".lr-s2 b{display:block;font-family:var(--font-display,serif);font-size:19px;line-height:1.1;color:var(--muted)}",
+      ".lr-s2 span{display:block;font-size:9.5px;font-weight:700;color:var(--muted);margin-top:2px}",
+      ".lr-s2.ok b{color:var(--green,#177a4c)}.lr-s2.warn b{color:var(--amber,#9c6a0d)}",
+      ".lr-s2.bad b{color:var(--red,#b03e2e)}.lr-s2.cy b{color:var(--cyan,#146b74)}",
+      "@media(max-width:760px){.lr-legend{margin-left:0;width:100%}.lr-two{flex-direction:column;gap:12px}",
+      "  .lr-results{grid-template-columns:1fr}.lr-sum{grid-template-columns:repeat(2,1fr)}.lr-table{min-width:640px}}",
+      "@media(prefers-reduced-motion:reduce){.lr-res-b,.lr-tg i,.lr-tg i::after,.lr-seg-b{transition:none}}"
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  /* ---------- события (перехват до обработчиков посещения) ---------- */
+  window.addEventListener("click", async function (e) {
+    var t = e.target.closest("[data-lr], [data-att]");
+    if (!t) return;
+
+    if (t.dataset.att && !t.dataset.lr) {
+      var aa = t.dataset.att;
+      if (aa === "cell") { e.preventDefault(); e.stopPropagation(); openCell(t.dataset.sid, t.dataset.day); return; }
+      if (aa === "student") { e.preventDefault(); e.stopPropagation(); openStudent(t.dataset.sid); return; }
+      if (aa === "dayhead") {
+        e.preventDefault(); e.stopPropagation();
+        L.day = t.dataset.day; L.mode = "log"; L.last = ""; sync(); sfx("tap"); return;
+      }
+      return;
+    }
+
+    var a = t.dataset.lr;
+    if (a === "f" || a === "q" || a === "selall" || a === "selrow" || a === "trouble") return;
+    e.preventDefault(); e.stopPropagation();
+
+    if (a === "mode") { L.mode = t.dataset.v; L.last = ""; sync(); sfx("tap"); return; }
+    if (a === "sound") { L.sound = !L.sound; if (L.sound) sfx("tap"); L.last = ""; sync(); return; }
+    if (a === "refresh") { await load(true); sfx("tap"); return; }
+    if (a === "export") { exportCSV(); return; }
+    if (a === "undo") { await undoDel(); return; }
+    if (a === "add") { openAdd(); return; }
+    if (a === "bulk") { openBulk(); return; }
+    if (a === "addhere") { openAdd(L.drawer.sid, L.drawer.day); return; }
+    if (a === "addstud") { openAdd(L.drawer.sid, todayKey()); return; }
+    if (a === "edit") { openEdit(t.dataset.id); return; }
+    if (a === "del") { await delRecs([t.dataset.id], "Запись удалена"); return; }
+    if (a === "delsel") {
+      var ids = Object.keys(L.sel).filter(function (k) { return L.sel[k]; });
+      L.sel = {}; await delRecs(ids, "Удалено записей"); L.last = ""; sync(); return;
+    }
+    if (a === "unsel") { L.sel = {}; L.last = ""; sync(); return; }
+    if (a === "clearday") { L.day = ""; L.last = ""; sync(); sfx("tap"); return; }
+    if (a === "close") { close(); return; }
+    if (a === "save") { var ok = await saveRec(L.form); if (ok) close(); return; }
+    if (a === "bulksave") { await bulkAdd(L.form, L.drawer.ids); close(); return; }
+    if (a === "funit") {
+      L.form.unit = t.dataset.v;
+      var m = L.memo[L.form.unit];
+      if (L.form.unit === "page") { L.form.from_page = m.from || 1; L.form.to_page = m.to || 1; }
+      else { L.form.surah = m.surah || 1; L.form.from_ayah = m.from || 1; L.form.to_ayah = m.to || 7; }
+      L.dlast = ""; drawDrawer(); sfx("tap"); return;
+    }
+    if (a === "fkind") { L.form.kind = t.dataset.v; L.dlast = ""; drawDrawer(); sfx("tap"); return; }
+    if (a === "fresult") { L.form.result = t.dataset.v; L.dlast = ""; drawDrawer(); sfx(t.dataset.v); return; }
+    if (a === "quick") {
+      var f = { student_id: L.drawer.sid, day: L.drawer.day, unit: L.unit, kind: "new", result: t.dataset.v, note: "",
+        surah: 1, from_ayah: 1, to_ayah: 7, from_page: 1, to_page: 1 };
+      var mm = L.memo[L.unit];
+      if (L.unit === "page") { f.from_page = mm.from || 1; f.to_page = mm.to || 1; }
+      else { f.surah = mm.surah || 1; f.from_ayah = mm.from || 1; f.to_ayah = mm.to || 7; }
+      await saveRec(f); return;
+    }
+    if (a === "att") {
+      var sid = L.drawer.sid, day = L.drawer.day, v = t.dataset.v;
+      try {
+        var res = await rpc("hifz_att_mark", { p_rows: [{ student_id: sid, day: day, status: v || "", note: "" }] });
+        if (res.error) throw res.error;
+        var st = att();
+        if (st && st.marks) {
+          if (v) st.marks[sid + "|" + day] = { status: v, note: "" };
+          else delete st.marks[sid + "|" + day];
+        }
+        if (window.HifzAttendance && window.HifzAttendance.refresh) window.HifzAttendance.refresh();
+        sfx(v || "del");
+        L.dlast = ""; drawDrawer();
+      } catch (x) { say("Не удалось отметить посещение", "danger"); }
+      return;
+    }
+  }, true);
+
+  document.addEventListener("input", function (e) {
+    var el = e.target;
+    if (!el.dataset || !el.dataset.lr) return;
+    if (el.dataset.lr === "q") {
+      L.q = el.value;
+      var pos = el.selectionStart;
+      var lw = document.getElementById("lrLogWrap");
+      if (lw) { lw.__h = ""; sync(); }
+      setTimeout(function () {
+        var i = document.querySelector("[data-lr='q']");
+        if (i) { i.focus(); try { i.setSelectionRange(pos, pos); } catch (x) {} }
+      }, 10);
+      return;
+    }
+    if (el.dataset.lr === "f" && L.form) {
+      var k = el.dataset.k;
+      L.form[k] = (k === "note" || k === "day" || k === "student_id") ? el.value : (parseInt(el.value, 10) || 1);
+      if (k === "surah") {
+        var mx = ayahMax(L.form.surah);
+        if (L.form.to_ayah > mx) L.form.to_ayah = mx;
+        if (L.form.from_ayah > mx) L.form.from_ayah = mx;
+        L.dlast = ""; drawDrawer();
+      } else updatePreview();
+    }
+  }, true);
+
+  document.addEventListener("change", function (e) {
+    var el = e.target;
+    if (!el.dataset || !el.dataset.lr) return;
+    var a = el.dataset.lr;
+    if (a === "unit") { L.unit = el.value; L.last = ""; sync(); sfx("tap"); return; }
+    if (a === "student") { L.student = el.value; L.last = ""; sync(); return; }
+    if (a === "result") { L.result = el.value; L.last = ""; sync(); return; }
+    if (a === "kind") { L.kind = el.value; L.last = ""; sync(); return; }
+    if (a === "sort") { L.sort = el.value; L.last = ""; sync(); return; }
+    if (a === "trouble") { L.trouble = el.checked; L.last = ""; sync(); return; }
+    if (a === "selall") {
+      filtered().forEach(function (r) { L.sel[r.id] = el.checked; });
+      L.last = ""; sync(); return;
+    }
+    if (a === "selrow") { L.sel[el.dataset.id] = el.checked; L.last = ""; sync(); return; }
+    if (a === "f" && L.form) {
+      var k = el.dataset.k;
+      L.form[k] = (k === "note" || k === "day" || k === "student_id") ? el.value : (parseInt(el.value, 10) || 1);
+      L.dlast = ""; drawDrawer();
+    }
+  }, true);
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && L.drawer) { e.preventDefault(); close(); }
+  }, true);
+
+  /* долгое нажатие и правый клик открывают нашу карточку дня */
+  window.addEventListener("contextmenu", function (e) {
+    var c = e.target.closest && e.target.closest('[data-att="cell"]');
+    if (!c) return;
+    e.preventDefault(); e.stopPropagation();
+    openCell(c.dataset.sid, c.dataset.day);
+  }, true);
+
+  var lp = null;
+  window.addEventListener("touchstart", function (e) {
+    var c = e.target.closest && e.target.closest('[data-att="cell"]');
+    if (!c) return;
+    e.stopPropagation();
+    lp = setTimeout(function () { openCell(c.dataset.sid, c.dataset.day); lp = null; }, 520);
+  }, { capture: true, passive: true });
+  window.addEventListener("touchend", function () { if (lp) { clearTimeout(lp); lp = null; } }, true);
+  window.addEventListener("touchmove", function () { if (lp) { clearTimeout(lp); lp = null; } }, { capture: true, passive: true });
+
+  /* ---------- интеграция ---------- */
+  ["renderView", "renderAll", "go"].forEach(function (n) {
+    var f = window[n];
+    if (typeof f !== "function" || f.__lrWrapped) return;
+    var w = function () {
+      var r = f.apply(this, arguments);
+      setTimeout(function () { watch(); load(false); sync(); }, 90);
+      setTimeout(function () { watch(); sync(); }, 420);
+      return r;
+    };
+    w.__lrWrapped = true;
+    window[n] = w;
+  });
+
+  window.HifzLessons = {
+    open: function () { L.mode = "log"; L.last = ""; sync(); },
+    add: openAdd,
+    refresh: function () { return load(true); },
+    state: L
+  };
+
+  var tries = 0;
+  var boot = setInterval(function () {
+    tries++;
+    if (staff() && typeof client !== "undefined" && client) {
+      clearInterval(boot);
+      attachRealtime();
+      watch();
+      load(true);
+    }
+    if (tries > 100) clearInterval(boot);
+  }, 450);
+
+  setInterval(function () { watch(); if (document.querySelector(".att-page")) sync(); }, 2200);
+})();
+   </script>
 </body>
    </html>
