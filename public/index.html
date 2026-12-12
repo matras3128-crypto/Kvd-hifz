@@ -16139,5 +16139,237 @@ initCloud();
   setInterval(function () { if (document.querySelector(".att-page")) injectEntry(); }, 2600);
 })();
    </script>
+   <script>
+/* ==========================================================
+   КУДА ВСТАВЛЯТЬ · заметный вход и поле вставки
+   Вставить перед </body>, самым последним блоком.
+   ========================================================== */
+(function () {
+  if (window.__hifzPasteEntry) return;
+  window.__hifzPasteEntry = true;
+
+  var P = { hinted: false, dragging: false };
+
+  function staff() { try { return typeof isStaff === "function" && isStaff(); } catch (e) { return false; } }
+  function report() { return window.HifzReport || null; }
+
+  function openAndFocus() {
+    var r = report();
+    if (!r || !r.open) { try { toast("Разбор отчёта ещё загружается — обнови страницу", { type: "info" }); } catch (e) {} return; }
+    r.open();
+    setTimeout(function () {
+      var ta = document.getElementById("rpText");
+      if (!ta) return;
+      ta.focus();
+      try {
+        ta.setSelectionRange(0, ta.value.length);
+        ta.scrollTop = 0;
+      } catch (e) {}
+      hint();
+    }, 90);
+  }
+
+  /* ---------- подпись-указатель над полем ---------- */
+  function hint() {
+    var ta = document.getElementById("rpText");
+    if (!ta) return;
+    var host = ta.parentElement;
+    if (!host) return;
+    var h = document.getElementById("rpPasteHint");
+    if (!h) {
+      h = document.createElement("div");
+      h.id = "rpPasteHint";
+      h.className = "pe-hint";
+      h.innerHTML =
+        '<span class="pe-arrow">↓</span>' +
+        '<span class="pe-txt"><b>Вставляй список сюда</b><small>Ctrl+V · или перетащи .txt файл · кнопка «Вставить» сверху</small></span>' +
+        '<button class="pe-x" data-pe="hidehint" title="Скрыть">✕</button>';
+      host.insertBefore(h, ta);
+    }
+    h.classList.add("on");
+    if (!P.hinted) {
+      P.hinted = true;
+      setTimeout(function () { if (h) h.classList.remove("on"); }, 9000);
+    }
+  }
+
+  /* ---------- кнопки входа ---------- */
+  function makeBtn(cls, label) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = cls;
+    b.setAttribute("data-pe", "open");
+    b.title = "Разбор отчёта — вставить список (Ctrl+Shift+V)";
+    b.innerHTML = label;
+    return b;
+  }
+
+  function ensure() {
+    if (!staff()) {
+      var stray = document.querySelectorAll('[data-pe="open"]');
+      for (var i = 0; i < stray.length; i++) stray[i].remove();
+      return;
+    }
+
+    var host = document.getElementById("topActions") || document.querySelector(".top-actions");
+    if (host && !host.querySelector('[data-pe="open"]')) {
+      var rail = document.getElementById("naRail");
+      var b = makeBtn("icon-btn pe-top", "🌷");
+      if (rail && rail.parentNode === host) host.insertBefore(b, rail);
+      else host.appendChild(b);
+    }
+
+    var bar = document.querySelector(".att-bar");
+    if (bar && !bar.querySelector('[data-pe="open"]')) {
+      bar.appendChild(makeBtn("pe-entry", "🌷 Разбор отчёта — вставить список"));
+    }
+    var lr = document.getElementById("lrBar");
+    if (lr && !lr.querySelector('[data-pe="open"]')) {
+      lr.appendChild(makeBtn("pe-entry", "🌷 Разбор отчёта"));
+    }
+  }
+
+  /* ---------- перетаскивание файла и вставка мимо поля ---------- */
+  function bindZone() {
+    var ta = document.getElementById("rpText");
+    if (!ta || ta.__peBound) return;
+    ta.__peBound = true;
+
+    ta.addEventListener("dragover", function (e) {
+      e.preventDefault();
+      ta.classList.add("pe-drop");
+    });
+    ta.addEventListener("dragleave", function () { ta.classList.remove("pe-drop"); });
+    ta.addEventListener("drop", function (e) {
+      e.preventDefault();
+      ta.classList.remove("pe-drop");
+      var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (!f) {
+        var txt = e.dataTransfer ? e.dataTransfer.getData("text/plain") : "";
+        if (txt) putText(txt);
+        return;
+      }
+      var fr = new FileReader();
+      fr.onload = function () { putText(String(fr.result || "")); };
+      fr.readAsText(f, "utf-8");
+    });
+    ta.addEventListener("focus", function () {
+      var h = document.getElementById("rpPasteHint");
+      if (h) h.classList.remove("on");
+    });
+  }
+
+  function putText(txt) {
+    var ta = document.getElementById("rpText");
+    if (!ta) return;
+    ta.value = txt;
+    var r = report();
+    if (r && r.state) r.state.text = txt;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.focus();
+    try { toast("Текст вставлен — разбор обновлён", { type: "success" }); } catch (e) {}
+  }
+
+  document.addEventListener("paste", function (e) {
+    var host = document.getElementById("rpHost");
+    if (!host || !host.classList.contains("on")) return;
+    var el = document.activeElement;
+    if (el && (el.id === "rpText" || el.tagName === "INPUT" || el.tagName === "TEXTAREA")) return;
+    var txt = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+    if (!txt) return;
+    e.preventDefault();
+    putText(txt);
+  }, true);
+
+  /* ---------- стили ---------- */
+  if (!document.getElementById("pe-css")) {
+    var st = document.createElement("style");
+    st.id = "pe-css";
+    st.textContent = [
+      ".pe-top{font-size:15px;line-height:1;color:#c2456e}",
+      "[data-theme='dark'] .pe-top{color:#e2739a}",
+      ".pe-entry{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font:inherit;font-weight:800;font-size:12px;",
+      "  padding:8px 14px;min-height:38px;border-radius:10px;white-space:nowrap;transition:.15s;",
+      "  color:#c2456e;background:color-mix(in srgb,#c2456e 11%,var(--surface));",
+      "  border:1px solid color-mix(in srgb,#c2456e 42%,var(--line2))}",
+      ".pe-entry:hover{filter:brightness(1.06);transform:translateY(-1px)}",
+      "[data-theme='dark'] .pe-entry{color:#e2739a;background:#2c1622;border-color:#7a3350}",
+      ".pe-hint{display:none;align-items:center;gap:11px;padding:11px 13px;margin-bottom:9px;border-radius:13px;",
+      "  background:linear-gradient(112deg,color-mix(in srgb,#c2456e 15%,var(--surface)),color-mix(in srgb,#7c5cd6 12%,var(--surface)));",
+      "  border:1px solid color-mix(in srgb,#c2456e 40%,var(--line))}",
+      ".pe-hint.on{display:flex;animation:peIn .28s cubic-bezier(.2,.9,.3,1) both}",
+      "@keyframes peIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}",
+      ".pe-arrow{font-size:20px;line-height:1;color:#c2456e;animation:peBob 1.3s ease-in-out infinite;flex:none}",
+      "@keyframes peBob{0%,100%{transform:translateY(0)}50%{transform:translateY(5px)}}",
+      ".pe-txt{flex:1;min-width:0}",
+      ".pe-txt b{display:block;font-size:13px;font-weight:800;color:var(--ink)}",
+      ".pe-txt small{display:block;font-size:11px;font-weight:600;color:var(--muted);margin-top:2px;line-height:1.5}",
+      ".pe-x{width:26px;height:26px;border-radius:8px;border:1px solid var(--line2);background:var(--surface);",
+      "  color:var(--muted);cursor:pointer;font-size:10px;flex:none}",
+      ".pe-x:hover{border-color:#c2456e;color:#c2456e}",
+      "#rpText.pe-drop{border-color:#178a5a!important;box-shadow:0 0 0 4px color-mix(in srgb,#178a5a 20%,transparent)!important;",
+      "  background:color-mix(in srgb,#178a5a 6%,var(--surface))!important}",
+      "@media(prefers-reduced-motion:reduce){.pe-arrow{animation:none}.pe-hint.on{animation:none}}"
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  /* ---------- события ---------- */
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest("[data-pe]");
+    if (!t) return;
+    var a = t.dataset.pe;
+    e.preventDefault(); e.stopPropagation();
+    if (a === "open") { openAndFocus(); return; }
+    if (a === "hidehint") { var h = document.getElementById("rpPasteHint"); if (h) h.classList.remove("on"); return; }
+  }, true);
+
+  document.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "V" || e.key === "v" || e.code === "KeyV")) {
+      if (!staff()) return;
+      e.preventDefault();
+      openAndFocus();
+    }
+  }, true);
+
+  ["renderView", "renderAll", "renderHeader", "go"].forEach(function (n) {
+    var f = window[n];
+    if (typeof f !== "function" || f.__peWrapped) return;
+    var w = function () {
+      var r = f.apply(this, arguments);
+      setTimeout(function () { ensure(); bindZone(); }, 130);
+      setTimeout(ensure, 520);
+      return r;
+    };
+    w.__peWrapped = true;
+    window[n] = w;
+  });
+
+  var mo = null, target = null, busy = false;
+  function watch() {
+    var root = document.getElementById("attRoot");
+    if (!root) { if (mo) { mo.disconnect(); mo = null; target = null; } return; }
+    if (target !== root) {
+      if (mo) mo.disconnect();
+      target = root;
+      mo = new MutationObserver(function () {
+        if (busy) return;
+        busy = true;
+        try { ensure(); } catch (e) {}
+        setTimeout(function () { busy = false; }, 0);
+      });
+      mo.observe(root, { childList: true });
+    }
+    ensure();
+  }
+
+  window.addEventListener("load", function () { ensure(); bindZone(); });
+  setInterval(function () { ensure(); bindZone(); watch(); }, 2000);
+  setTimeout(function () { ensure(); bindZone(); }, 700);
+  setTimeout(function () { ensure(); watch(); }, 1800);
+
+  window.HifzPasteEntry = { open: openAndFocus, ensure: ensure };
+})();
+   </script>
 </body>
    </html>
