@@ -15015,5 +15015,1129 @@ initCloud();
   setInterval(function () { watch(); if (document.querySelector(".att-page")) sync(); }, 2200);
 })();
    </script>
+   <script>
+/* ==========================================================
+   РАЗБОР ОТЧЁТА · текст → журнал посещения и чтений
+   Вставить перед </body>, после блоков ПОСЕЩЕНИЕ и ЧТЕНИЯ.
+   ========================================================== */
+(function () {
+  if (window.__hifzReport) return;
+  window.__hifzReport = true;
+
+  /* ---------- палитра отчёта: тюльпан, сердце, ромб, крест ---------- */
+  var SAMPLE =
+    "⏰11.10.2026\n\n" +
+    "🌷Суайбат ✅—аль Джин пересдача \n" +
+    "🌷Латыфа لطيفة✅ —аль Хакка\n" +
+    "🌷Акма أم حمزة ✅—Аль Муддассир \n" +
+    "🌷Жаннет جنّة✅ Аль Кафирун \n" +
+    "🌷Айболек أيبوليك💜Аль Кафирун \n" +
+    "🌷Наргиз نرجيز 💜 Аль Кафирун \n" +
+    "🌷Умм Кульсум أم كلثوم🔷Ат талак\n" +
+    "🌷Марьям مريم Аль Кафирун 🔷\n" +
+    "🌷Бинт Адам بنت آدم🔷Аль Кафирун \n" +
+    "🌷Алёна ألونا أم يسمينة 💜Аль Фатиха \n" +
+    "🌷Умм Усман أم عثمان🔷Аль Ихляс \n" +
+    "🌷Нозанин نوزانين 💜Аль Кафирун \n" +
+    "🌷Умм Марьям أم مريم💜 Аль Ихляс\n\n" +
+    "🌷Зарема زريمة✖️зашла не успела читать \n" +
+    "🌷 Мухаббат ✖️ зашла не читала \n" +
+    "🌷 Бинт Мусса @dgfghhhgdd ✖️ не зашла";
+
+  var FALLBACK_NAMES = ("Аль-Фатиха|Аль-Бакара|Али Имран|Ан-Ниса|Аль-Маида|Аль-Анам|Аль-Араф|Аль-Анфаль|Ат-Тауба|Юнус|Худ|Юсуф|Ар-Рад|Ибрахим|Аль-Хиджр|Ан-Нахль|Аль-Исра|Аль-Кахф|Марьям|Та Ха|Аль-Анбия|Аль-Хадж|Аль-Муминун|Ан-Нур|Аль-Фуркан|Аш-Шуара|Ан-Намль|Аль-Касас|Аль-Анкабут|Ар-Рум|Лукман|Ас-Саджда|Аль-Ахзаб|Саба|Фатир|Я Син|Ас-Саффат|Сад|Аз-Зумар|Гафир|Фуссилят|Аш-Шура|Аз-Зухруф|Ад-Духан|Аль-Джасия|Аль-Ахкаф|Мухаммад|Аль-Фатх|Аль-Худжурат|Каф|Аз-Зарият|Ат-Тур|Ан-Наджм|Аль-Камар|Ар-Рахман|Аль-Вакиа|Аль-Хадид|Аль-Муджадила|Аль-Хашр|Аль-Мумтахана|Ас-Сафф|Аль-Джумуа|Аль-Мунафикун|Ат-Тагабун|Ат-Талак|Ат-Тахрим|Аль-Мульк|Аль-Калам|Аль-Хакка|Аль-Мааридж|Нух|Аль-Джинн|Аль-Муззаммиль|Аль-Муддассир|Аль-Кияма|Аль-Инсан|Аль-Мурсалят|Ан-Наба|Ан-Назиат|Абаса|Ат-Таквир|Аль-Инфитар|Аль-Мутаффифин|Аль-Иншикак|Аль-Бурудж|Ат-Тарик|Аль-Аля|Аль-Гашия|Аль-Фаджр|Аль-Балад|Аш-Шамс|Аль-Лейль|Ад-Духа|Аш-Шарх|Ат-Тин|Аль-Алак|Аль-Кадр|Аль-Беййина|Аз-Зальзаля|Аль-Адият|Аль-Кариа|Ат-Такасур|Аль-Аср|Аль-Хумаза|Аль-Филь|Курайш|Аль-Маун|Аль-Каусар|Аль-Кафирун|Ан-Наср|Аль-Масад|Аль-Ихляс|Аль-Фалак|Ан-Нас").split("|");
+  var FALLBACK_AYAH = "7,286,200,176,120,165,206,75,129,109,123,111,43,52,99,128,111,110,98,135,112,78,118,64,77,227,93,88,69,60,34,30,73,54,45,83,182,88,75,85,54,53,89,59,37,35,38,29,18,45,60,49,62,55,78,96,29,22,24,13,14,11,11,18,12,12,30,52,52,44,28,28,20,56,40,31,50,40,46,42,29,19,36,25,22,17,19,26,30,20,15,21,11,8,8,19,5,8,8,11,11,8,3,9,5,4,7,3,6,3,5,4,5,6".split(",").map(Number);
+
+  var ALIASES = {
+    1: ["фатиха", "ал фатиха", "فاتحة"],
+    2: ["бакара", "бакарах", "بقرة"],
+    3: ["имран", "али имран", "ال عمران"],
+    4: ["ниса", "ан ниса", "نساء"],
+    5: ["маида", "маидa", "مائدة"],
+    6: ["анам", "анъам", "ан ам", "انعام"],
+    7: ["араф", "аъраф", "اعراف"],
+    8: ["анфаль", "انفال"],
+    9: ["тауба", "тавба", "барaа", "توبة"],
+    12: ["юсуф", "йусуф", "يوسف"],
+    18: ["кахф", "каhф", "kahf", "كهف"],
+    19: ["марьям", "мариям", "مريم"],
+    20: ["та ха", "таха", "طه"],
+    36: ["я син", "ясин", "йа син", "йасин", "يس"],
+    55: ["рахман", "рахман", "رحمن"],
+    56: ["вакиа", "вакиъа", "واقعة"],
+    65: ["талак", "талаq", "طلاق"],
+    67: ["мульк", "мулк", "ملك"],
+    69: ["хакка", "хаққа", "حاقה", "حاقة"],
+    72: ["джин", "джинн", "джинны", "جن"],
+    73: ["муззаммиль", "муззамил", "مزمل"],
+    74: ["муддассир", "мудасир", "муддасир", "مدثر"],
+    78: ["наба", "набa", "نبأ"],
+    87: ["аля", "аъля", "اعلى"],
+    93: ["духа", "духа", "ضحى"],
+    94: ["шарх", "инширах", "شرح"],
+    95: ["тин", "тин", "تين"],
+    96: ["алак", "аляк", "علق"],
+    97: ["кадр", "қадр", "قدر"],
+    99: ["зальзаля", "зальзала", "زلزلة"],
+    103: ["аср", "аср", "عصر"],
+    105: ["филь", "фил", "فيل"],
+    108: ["каусар", "кавсар", "کوثر"],
+    109: ["кафирун", "кафирyн", "кафирун", "كافرون"],
+    110: ["наср", "نصر"],
+    111: ["масад", "ляхаб", "مسد"],
+    112: ["ихляс", "ихлас", "ихляс", "اخلاص"],
+    113: ["фалак", "فلق"],
+    114: ["нас", "ناس", "ناس", "ناس"]
+  };
+
+  var SYM = [
+    { key: "check",   re: /✅|✔️|✔|☑️|🟢|💚|🟩/g, hue: "gr", glyph: "✅" },
+    { key: "purple",  re: /💜|🟣|🟪/g,             hue: "vi", glyph: "💜" },
+    { key: "diamond", re: /🔷|🔹|🔵|💠|🟦/g,        hue: "sa", glyph: "🔷" },
+    { key: "cross",   re: /✖️|✖|❌|✗|❎|🔴|⛔/g,     hue: "rd", glyph: "✖️" },
+    { key: "yellow",  re: /🟡|💛|🤒|😷|🟨/g,        hue: "am", glyph: "🟡" }
+  ];
+
+  var STOP = ("пересдача пересдачу пересдачи не зашла читала читать успела пришла была отсутствовала отсутств болела болезнь справка повторение повтор повторно новая nueva сдача сдала плохо ошибки ошибк уважительная предупредила подключилась занятие урок страница страницы стр аят аяты сура сурa номер нет без").split(" ");
+
+  var R = {
+    open: false, text: "", date: "", rows: [], parsed: false, busy: false,
+    unit: "surah", kind: "new", strict: false, overwrite: false, skipUnknown: true,
+    map: { check: "passed", purple: "review", diamond: "new" },
+    crossAbsent: "absent", crossPresent: "present",
+    q: "", onlyIssues: false, sound: true, undo: null, applied: null,
+    presets: [], seq: 0, shell: false
+  };
+
+  var RES = {
+    passed: { label: "Сдала", glyph: "✓", cls: "ok" },
+    retake: { label: "Пересдача", glyph: "↻", cls: "warn" },
+    failed: { label: "Не сдала", glyph: "✕", cls: "bad" }
+  };
+  var ATT = {
+    present: { label: "Была", cls: "ok", glyph: "🟢" },
+    excused: { label: "Уважительная", cls: "warn", glyph: "🟡" },
+    absent: { label: "Не была", cls: "bad", glyph: "🔴" }
+  };
+
+  /* ---------- утилиты ---------- */
+  function E(s) { try { return esc(s); } catch (e) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); } }
+  function S() { try { return typeof state !== "undefined" && state ? state : { students: [] }; } catch (e) { return { students: [] }; } }
+  function staff() { try { return typeof isStaff === "function" && isStaff(); } catch (e) { return false; } }
+  function me() { try { return typeof member !== "undefined" ? member : null; } catch (e) { return null; } }
+  function say(m, t) { try { toast(m, { type: t || "success" }); } catch (e) {} }
+  function ini(s) { try { return initials(s); } catch (e) { return String(s || "?").slice(0, 2).toUpperCase(); } }
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function todayKey() { var d = new Date(); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  function human(k) { try { return new Date(k + "T00:00:00").toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }); } catch (e) { return k; } }
+  function pl(n, f) { try { return plural(n, f); } catch (e) { return f[2]; } }
+  function students() { return (S().students || []).filter(function (s) { return !s.archived; }); }
+  function sname(id) { var s = students().find(function (x) { return x.id === id; }); return s ? s.name : ""; }
+  function surahName(n) { try { return SURAHS[n - 1][1]; } catch (e) { return FALLBACK_NAMES[n - 1] || "Сура " + n; } }
+  function ayahMax(n) { try { return SURAHS[n - 1][3] || FALLBACK_AYAH[n - 1] || 286; } catch (e) { return FALLBACK_AYAH[n - 1] || 286; } }
+  function attState() { try { return window.HifzAttendance && window.HifzAttendance.state; } catch (e) { return null; } }
+  function lrState() { try { return window.HifzLessons && window.HifzLessons.state; } catch (e) { return null; } }
+
+  var AR = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+  function nz(s) {
+    return String(s || "").toLowerCase()
+      .replace(/ё/g, "е").replace(/й/g, "и")
+      .replace(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g, " ")
+      .replace(/[’'`ʼ]/g, "")
+      .replace(/[^a-zа-я0-9]+/g, " ").trim();
+  }
+  function key(s) {
+    var t = nz(s).replace(/\s+/g, "");
+    var stripped = t.replace(/^(аль|ат|ад|ар|ас|аш|аз|ан|ам|аб|ак|аф|ах|ал|аи|аг)/, "");
+    if (stripped.length >= 3) t = stripped;
+    t = t.replace(/([бвгджзклмнпрстфхцчшщ])\1/g, "$1");
+    return t.replace(/ы/g, "и").replace(/э/g, "е").replace(/я/g, "а").replace(/ю/g, "у");
+  }
+  function lev(a, b) {
+    if (a === b) return 0;
+    var m = a.length, n = b.length;
+    if (!m) return n; if (!n) return m;
+    if (Math.abs(m - n) > 4) return 9;
+    var prev = [], cur = [], i, j;
+    for (j = 0; j <= n; j++) prev[j] = j;
+    for (i = 1; i <= m; i++) {
+      cur[0] = i;
+      for (j = 1; j <= n; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      }
+      for (j = 0; j <= n; j++) prev[j] = cur[j];
+    }
+    return prev[n];
+  }
+
+  /* ---------- индекс сур ---------- */
+  var SIDX = null;
+  function surahIndex() {
+    if (SIDX) return SIDX;
+    SIDX = {};
+    function add(k, n, art) {
+      if (!k || k.length < 2) return;
+      var cur = SIDX[k];
+      if (!cur || art > cur.art || (art === cur.art && n < cur.n)) SIDX[k] = { n: n, art: art };
+    }
+    for (var i = 1; i <= 114; i++) {
+      var nm = surahName(i);
+      add(key(nm), i, /^(аль|ат|ад|ар|ас|аш|аз|ан|ам|аб|ак|аф|ах|ал)/i.test(nz(nm)) ? 1 : 0);
+      add(key(nz(nm).replace(/\s+/g, "")), i, 0);
+    }
+    Object.keys(ALIASES).forEach(function (n) {
+      ALIASES[n].forEach(function (a) { add(key(a), +n, /^(аль|ат|ад|ар|ас|аш|аз|ан|ам|аб|ак|аф|ах|ал)/i.test(nz(a)) ? 1 : 0); });
+    });
+    return SIDX;
+  }
+
+  /* ---------- разбор ---------- */
+  function findDate(text) {
+    var m = text.match(/(\d{1,2})\s*[.\/\-]\s*(\d{1,2})\s*[.\/\-]\s*(\d{2,4})/);
+    if (m) {
+      var d = +m[1], mo = +m[2], y = +m[3];
+      if (y < 100) y += 2000;
+      if (d >= 1 && d <= 31 && mo >= 1 && mo <= 12) return y + "-" + pad(mo) + "-" + pad(d);
+    }
+    var MN = ["январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр"];
+    var t = nz(text);
+    var m2 = t.match(/(\d{1,2})\s+([а-9]+)\s*(\d{4})?/);
+    var m2b = t.match(/(\d{1,2})\s+([а-я]+)/);
+    if (m2b) {
+      for (var i = 0; i < 12; i++) {
+        if (m2b[2].indexOf(MN[i]) === 0) {
+          var yy = (t.match(/(\d{4})/) || [])[1] || new Date().getFullYear();
+          return yy + "-" + pad(i + 1) + "-" + pad(+m2b[1]);
+        }
+      }
+    }
+    return "";
+  }
+
+  function splitLines(text) {
+    var out = [];
+    text.split(/\r?\n/).forEach(function (ln) {
+      if ((ln.match(/🌷|🌸|🌺|🏵/g) || []).length > 1) {
+        ln.split(/(?=🌷|🌸|🌺|🏵)/).forEach(function (p) { if (p.trim()) out.push(p); });
+      } else out.push(ln);
+    });
+    return out;
+  }
+
+  function detectSymbols(line) {
+    var found = [];
+    SYM.forEach(function (s) {
+      s.re.lastIndex = 0;
+      if (s.re.test(line)) found.push(s.key);
+      s.re.lastIndex = 0;
+    });
+    return found;
+  }
+
+  function findSurah(tokens) {
+    var idx = surahIndex(), best = null;
+    for (var i = 0; i < tokens.length; i++) {
+      for (var len = 1; len <= 4 && i + len <= tokens.length; len++) {
+        var slice = tokens.slice(i, i + len);
+        var joined = slice.map(function (t) { return t.clean; }).join("");
+        if (!joined || joined.length < 2) continue;
+        var k = key(slice.map(function (t) { return t.clean; }).join(" "));
+        var hit = idx[k];
+        if (!hit) continue;
+        var score = hit.art * 100 + joined.length * 2 + i;
+        if (!best || score > best.score) best = { n: hit.n, i: i, len: len, score: score };
+      }
+    }
+    return best;
+  }
+
+  function tokensOf(line) {
+    var out = [], re = /\S+/g, m;
+    while ((m = re.exec(line))) {
+      out.push({ raw: m[0], clean: m[0].replace(/^[^\wа-яА-ЯёЁ\u0600-\u06FF]+|[^\wа-яА-ЯёЁ\u0600-\u06FF]+$/g, ""), start: m.index, end: m.index + m[0].length });
+    }
+    return out;
+  }
+
+  function matchStudent(name) {
+    var list = students();
+    if (!name || !list.length) return { sid: "", score: 0, cands: [] };
+    var nk = key(name), nn = nz(name).replace(/\s+/g, " ");
+    var scored = list.map(function (s) {
+      var sk = key(s.name), sn = nz(s.name).replace(/\s+/g, " ");
+      var sc = 0;
+      if (sk === nk) sc = 100;
+      else if (sn === nn) sc = 98;
+      else if (sk.split("").sort().join("") === nk.split("").sort().join("") && Math.abs(sk.length - nk.length) < 2) sc = 92;
+      else if (sk.indexOf(nk) === 0 || nk.indexOf(sk) === 0) sc = 86;
+      else if (sk.indexOf(nk) > 0 || nk.indexOf(sk) > 0) sc = 78;
+      else {
+        var d = lev(nk, sk);
+        sc = Math.max(0, 100 - d * 14);
+        var ta = nn.split(" "), tb = sn.split(" ");
+        var common = ta.filter(function (x) { return tb.indexOf(x) >= 0; }).length;
+        if (common) sc = Math.max(sc, 52 + common * 14);
+      }
+      return { sid: s.id, name: s.name, score: sc };
+    }).sort(function (a, b) { return b.score - a.score; });
+    var top = scored[0];
+    var threshold = R.strict ? 96 : 62;
+    if (!top || top.score < threshold) return { sid: "", score: top ? top.score : 0, cands: scored.slice(0, 5) };
+    var ambiguous = scored[1] && (top.score - scored[1].score) <= 5 && scored[1].score >= threshold;
+    return { sid: ambiguous ? "" : top.sid, score: top.score, cands: scored.slice(0, 5), ambiguous: ambiguous };
+  }
+
+  function parseLine(raw, date) {
+    var line = raw.replace(/^[\s🌷🌸🌺🏵•▪▫◦·\-–—*\d.)]+/, "");
+    if (!line.trim()) return null;
+    if (!/[A-Za-zА-Яа-яЁё\u0600-\u06FF]/.test(line)) return null;
+    if (/^\s*⏰/.test(raw)) return null;
+    if (/^[\d\s.\/\-]+$/.test(line)) return null;
+
+    var syms = detectSymbols(line);
+    var work = line
+      .replace(/([\u0600-\u06FF])([A-Za-zА-Яа-яЁё])/g, "$1 $2")
+      .replace(/([A-Za-zА-Яа-яЁё])([\u0600-\u06FF])/g, "$1 $2");
+    SYM.forEach(function (s) { s.re.lastIndex = 0; work = work.replace(s.re, " "); s.re.lastIndex = 0; });
+    work = work.replace(/@\w+/g, " ").replace(/\s+/g, " ").trim();
+
+    var toks = tokensOf(work);
+    var sh = findSurah(toks);
+    var low = nz(line);
+
+    var pageM = work.match(/(?:стр(?:аниц[аы]?)?|с)\.?\s*(\d{1,3})\s*(?:[-–—:]\s*(\d{1,3}))?/i);
+    var unit = "surah", sNum = 0, from = 1, to = 1, hasReading = false, warn = [];
+
+    if (pageM) {
+      unit = "page";
+      from = Math.max(1, Math.min(604, +pageM[1]));
+      to = pageM[2] ? Math.max(from, Math.min(604, +pageM[2])) : from;
+      hasReading = true;
+    } else if (sh) {
+      sNum = sh.n;
+      var tail = work.slice(toks[sh.i + sh.len - 1].end);
+      var rm = tail.match(/(\d{1,3})\s*[-–—:]\s*(\d{1,3})/) || tail.match(/аят[ыа]?\s*(\d{1,3})/i) || tail.match(/^\s*(\d{1,3})\b/);
+      var mx = ayahMax(sNum);
+      if (rm) {
+        from = Math.max(1, Math.min(mx, +rm[1]));
+        to = rm[2] ? Math.max(from, Math.min(mx, +rm[2])) : from;
+      } else {
+        from = 1; to = mx;
+        if (mx > 30) warn.push("аяты не указаны — взята вся сура");
+      }
+      hasReading = true;
+    } else {
+      var numM = work.match(/сур[аы]?\s*№?\s*(\d{1,3})/i) || work.match(/№\s*(\d{1,3})/);
+      if (numM && +numM[1] >= 1 && +numM[1] <= 114) {
+        sNum = +numM[1]; from = 1; to = ayahMax(sNum); hasReading = true;
+        warn.push("сура распознана по номеру");
+      }
+    }
+
+    /* имя */
+    var nameToks = toks.filter(function (t, i) {
+      if (sh && i >= sh.i && i < sh.i + sh.len) return false;
+      var c = t.clean;
+      if (!c) return false;
+      if (AR.test(c)) return false;
+      if (/^@/.test(t.raw)) return false;
+      if (/^[\d.,\-–—:()№]+$/.test(c)) return false;
+      if (/^\d+[-–—:]\d+$/.test(c)) return false;
+      var lc = nz(c).replace(/\s+/g, "");
+      if (!lc) return false;
+      if (STOP.indexOf(lc) >= 0) return false;
+      if (/^(стр|с|аят|аяты|сура|номер)$/i.test(lc)) return false;
+      return true;
+    });
+    var name = nameToks.map(function (t) { return t.clean; }).join(" ").replace(/[-–—]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!name) return null;
+
+    /* посещение и итог */
+    var att = "", result = "", kind = R.kind, note = "";
+    var absentWord = /не зашла|не пришла|не подключ|отсутств|не была|пропуск|не явил/i.test(low);
+    var presentWord = /зашла|пришла|подключ|присутств|была на|на урок/i.test(low);
+    var excusedWord = /болел|болезн|справк|уважит|предупред|отпросил|семейн|поездк|гост|занят/i.test(low);
+    var retakeWord = /пересдач|повторно сда|на пересдач/i.test(low);
+    var failedWord = /не сдала|не выуч|плохо|слабо|ошибк|не готов|не знала|не читала|не успела|не выучила/i.test(low);
+    var reviewWord = /повтор|мурадж|мурaja|ревизи|закрепл/i.test(low);
+
+    if (syms.indexOf("yellow") >= 0 || excusedWord) { att = "excused"; result = "failed"; }
+    else if (syms.indexOf("cross") >= 0) {
+      att = absentWord ? R.crossAbsent : (presentWord ? R.crossPresent : R.crossAbsent);
+      result = "failed";
+    } else if (syms.indexOf("check") >= 0 || syms.indexOf("purple") >= 0 || syms.indexOf("diamond") >= 0) {
+      att = "present";
+      result = R.map.check === "passed" ? "passed" : R.map.check;
+      if (syms.indexOf("purple") >= 0) { if (R.map.purple === "review") { kind = "review"; result = "passed"; } else result = R.map.purple; }
+      else if (syms.indexOf("diamond") >= 0) { if (R.map.diamond === "new") { kind = "new"; result = "passed"; } else result = R.map.diamond; }
+      else result = R.map.check;
+    } else {
+      att = absentWord ? "absent" : (presentWord || excusedWord ? (excusedWord ? "excused" : "present") : "");
+      if (hasReading) result = "passed";
+    }
+    if (retakeWord) result = "retake";
+    if (failedWord && !retakeWord) result = "failed";
+    if (reviewWord) kind = "review";
+    if (!hasReading && (result === "failed" || att === "absent" || att === "excused")) {
+      hasReading = true; unit = R.unit;
+      if (unit === "surah") { sNum = sNum || 1; from = 1; to = ayahMax(sNum); warn.push("чтения не было — сура подставлена, уточни"); }
+      else { from = 1; to = 1; warn.push("чтения не было — страницы уточни"); }
+    }
+    if (!result) result = "passed";
+
+    var reason = raw.replace(/^[^A-Za-zА-Яа-яЁё]*/, "");
+    var nm = reason.match(/(зашла[^,;\n]*|не зашла[^,;\n]*|не читала[^,;\n]*|не успела[^,;\n]*|болел[а-я]*[^,;\n]*|пересдач[а-я]*)/i);
+    if (nm) note = nm[1].trim().slice(0, 200);
+    else if (retakeWord) note = "пересдача";
+
+    var mt = matchStudent(name);
+    R.seq++;
+    return {
+      id: "r" + R.seq, raw: raw.trim(), name: name, sid: mt.sid, score: mt.score,
+      cands: mt.cands || [], ambiguous: !!mt.ambiguous,
+      att: att, hasReading: hasReading, unit: unit, surah: sNum || 1, from: from, to: to,
+      result: result, kind: kind, note: note, include: true, warn: warn, syms: syms, dup: false
+    };
+  }
+
+  function markDuplicates() {
+    var ls = lrState();
+    var recs = ls && ls.recs ? ls.recs : [];
+    R.rows.forEach(function (r) {
+      r.dup = false;
+      if (!r.sid || !r.hasReading) return;
+      r.dup = recs.some(function (x) {
+        if (x.student_id !== r.sid || x.day !== R.date || x.unit !== r.unit) return false;
+        return r.unit === "page"
+          ? (x.from_page === r.from && x.to_page === r.to)
+          : (x.surah === r.surah && x.from_ayah === r.from && x.to_ayah === r.to);
+      });
+    });
+  }
+
+  function parse() {
+    var txt = R.text || "";
+    var d = findDate(txt);
+    if (d) R.date = d;
+    if (!R.date) R.date = todayKey();
+    var rows = [];
+    splitLines(txt).forEach(function (ln) {
+      var r = parseLine(ln, R.date);
+      if (r) rows.push(r);
+    });
+    R.rows = rows;
+    R.parsed = true;
+    markDuplicates();
+    paintPreview(); paintStats(); paintFooter();
+  }
+
+  function stats() {
+    var s = { total: R.rows.length, matched: 0, unknown: 0, amb: 0, present: 0, excused: 0, absent: 0, passed: 0, retake: 0, failed: 0, readings: 0, dup: 0, warn: 0 };
+    R.rows.forEach(function (r) {
+      if (r.sid) s.matched++; else s.unknown++;
+      if (r.ambiguous) s.amb++;
+      if (r.att && s[r.att] !== undefined) s[r.att]++;
+      if (r.hasReading) { s.readings++; s[r.result]++; }
+      if (r.dup) s.dup++;
+      if (r.warn.length) s.warn++;
+    });
+    return s;
+  }
+
+  function visible() {
+    var list = R.rows.slice();
+    if (R.onlyIssues) list = list.filter(function (r) { return !r.sid || r.ambiguous || r.warn.length || r.dup; });
+    if (R.q) {
+      var q = nz(R.q);
+      list = list.filter(function (r) { return nz(r.name + " " + sname(r.sid) + " " + r.raw).indexOf(q) >= 0; });
+    }
+    return list;
+  }
+
+  function rangeLabel(r) {
+    if (!r.hasReading) return "без чтения";
+    if (r.unit === "page") return r.from === r.to ? "стр. " + r.from : "стр. " + r.from + "–" + r.to;
+    return surahName(r.surah) + " · " + (r.from === r.to ? r.from : r.from + "–" + r.to);
+  }
+
+  /* ---------- применение ---------- */
+  async function apply(mode) {
+    if (R.busy) return;
+    var picked = R.rows.filter(function (r) { return r.include && r.sid; });
+    if (!picked.length) { say("Нет строк с найденными ученицами", "danger"); return; }
+    if (R.skipUnknown === false && R.rows.some(function (r) { return r.include && !r.sid; })) {
+      say("Есть ненайденные имена — сопоставь их или включи пропуск", "danger"); return;
+    }
+
+    R.busy = true; paintFooter();
+    var as = attState();
+    var prevMarks = [];
+    var attRows = [], lrRows = [];
+
+    picked.forEach(function (r) {
+      if (mode !== "readings" && r.att) {
+        var k = r.sid + "|" + R.date;
+        var cur = as && as.marks ? as.marks[k] : null;
+        prevMarks.push({ student_id: r.sid, day: R.date, status: cur ? cur.status : "", note: cur ? (cur.note || "") : "" });
+        attRows.push({ student_id: r.sid, day: R.date, status: r.att, note: r.note || "" });
+      }
+      if (mode !== "attendance" && r.hasReading) {
+        if (r.dup && !R.overwrite) return;
+        var row = {
+          student_id: r.sid, day: R.date, unit: r.unit, kind: r.kind,
+          result: r.result, note: r.note || null, marked_by: me() ? me().user_id : null
+        };
+        if (r.unit === "page") { row.from_page = r.from; row.to_page = r.to; row.surah = null; row.from_ayah = null; row.to_ayah = null; }
+        else { row.surah = r.surah; row.from_ayah = r.from; row.to_ayah = r.to; row.from_page = null; row.to_page = null; }
+        lrRows.push(row);
+      }
+    });
+
+    var inserted = [];
+    try {
+      if (attRows.length) {
+        var ar = await rpc("hifz_att_mark", { p_rows: attRows });
+        if (ar.error) throw ar.error;
+        if (as && as.marks) attRows.forEach(function (x) { as.marks[x.student_id + "|" + x.day] = { status: x.status, note: x.note }; });
+      }
+      if (lrRows.length) {
+        var ir = await client.from("hifz_lesson_records").insert(lrRows).select();
+        if (ir.error) throw ir.error;
+        inserted = (ir.data || []).map(function (x) { return x.id; });
+        var ls = lrState();
+        if (ls && ls.recs) (ir.data || []).forEach(function (x) { ls.recs.unshift(x); });
+      }
+      R.undo = { marks: prevMarks, ids: inserted };
+      R.applied = { att: attRows.length, lr: lrRows.length, date: R.date };
+      chime("done");
+      say("Записано: " + attRows.length + " " + pl(attRows.length, ["посещение", "посещения", "посещений"]) + ", " + lrRows.length + " " + pl(lrRows.length, ["чтение", "чтения", "чтений"]));
+      if (window.HifzAttendance && window.HifzAttendance.refresh) window.HifzAttendance.refresh();
+      if (window.HifzLessons && window.HifzLessons.refresh) window.HifzLessons.refresh();
+      saveRecent();
+      markDuplicates();
+    } catch (e) {
+      chime("err");
+      say("Не удалось записать: " + String((e && e.message) || e), "danger");
+    }
+    R.busy = false; paintPreview(); paintStats(); paintFooter();
+  }
+
+  async function undoApply() {
+    if (!R.undo || R.busy) return;
+    R.busy = true; paintFooter();
+    try {
+      if (R.undo.ids.length) {
+        var d = await client.from("hifz_lesson_records").delete().in("id", R.undo.ids);
+        if (d.error) throw d.error;
+      }
+      if (R.undo.marks.length) {
+        var a = await rpc("hifz_att_mark", { p_rows: R.undo.marks });
+        if (a.error) throw a.error;
+        var as = attState();
+        if (as && as.marks) R.undo.marks.forEach(function (x) {
+          var k = x.student_id + "|" + x.day;
+          if (x.status) as.marks[k] = { status: x.status, note: x.note }; else delete as.marks[k];
+        });
+      }
+      say("Отменено", "info"); chime("undo");
+      R.undo = null; R.applied = null;
+      if (window.HifzAttendance && window.HifzAttendance.refresh) window.HifzAttendance.refresh();
+      if (window.HifzLessons && window.HifzLessons.refresh) window.HifzLessons.refresh();
+      markDuplicates();
+    } catch (e) { say("Не удалось отменить", "danger"); }
+    R.busy = false; paintPreview(); paintStats(); paintFooter();
+  }
+
+  /* ---------- история и пресеты ---------- */
+  function saveRecent() {
+    try {
+      var raw = localStorage.getItem("hifz-report-recent");
+      var arr = raw ? JSON.parse(raw) : [];
+      arr.unshift({ at: new Date().toISOString(), date: R.date, text: R.text.slice(0, 6000), rows: R.rows.length });
+      arr = arr.slice(0, 8);
+      localStorage.setItem("hifz-report-recent", JSON.stringify(arr));
+    } catch (e) {}
+  }
+  function recent() { try { return JSON.parse(localStorage.getItem("hifz-report-recent") || "[]"); } catch (e) { return []; } }
+  function savePreset() {
+    var name = prompt("Название набора правил:", "Мой разбор");
+    if (!name) return;
+    var arr = [];
+    try { arr = JSON.parse(localStorage.getItem("hifz-report-presets") || "[]"); } catch (e) {}
+    arr = arr.filter(function (p) { return p.name !== name; });
+    arr.push({ name: name, unit: R.unit, kind: R.kind, strict: R.strict, overwrite: R.overwrite, skipUnknown: R.skipUnknown, map: R.map, crossAbsent: R.crossAbsent, crossPresent: R.crossPresent });
+    try { localStorage.setItem("hifz-report-presets", JSON.stringify(arr.slice(0, 10))); } catch (e) {}
+    R.presets = arr; paintControls(); say("Правила сохранены");
+  }
+  function loadPresets() { try { R.presets = JSON.parse(localStorage.getItem("hifz-report-presets") || "[]"); } catch (e) { R.presets = []; } }
+  function applyPreset(name) {
+    var p = R.presets.find(function (x) { return x.name === name; });
+    if (!p) return;
+    ["unit", "kind", "strict", "overwrite", "skipUnknown", "crossAbsent", "crossPresent"].forEach(function (k) { R[k] = p[k]; });
+    R.map = Object.assign({}, p.map);
+    paintControls(); parse(); say("Правила применены", "info");
+  }
+
+  /* ---------- звук ---------- */
+  var AC = null;
+  function tone(f, d, g, sl) {
+    if (!R.sound) return;
+    try {
+      if (typeof prefs !== "undefined" && prefs.sound === false) return;
+      if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+      if (AC.state === "suspended") AC.resume();
+      var t = AC.currentTime, o = AC.createOscillator(), v = AC.createGain();
+      o.type = "sine"; o.frequency.setValueAtTime(f, t);
+      if (sl) o.frequency.exponentialRampToValueAtTime(sl, t + d);
+      v.gain.setValueAtTime(.0001, t);
+      v.gain.exponentialRampToValueAtTime(g, t + .012);
+      v.gain.exponentialRampToValueAtTime(.0001, t + d);
+      o.connect(v).connect(AC.destination); o.start(t); o.stop(t + d + .04);
+    } catch (e) {}
+  }
+  function chime(k) {
+    if (k === "done") { tone(659, .09, .026); setTimeout(function () { tone(880, .1, .022); }, 78); setTimeout(function () { tone(1174, .16, .018); }, 156); }
+    else if (k === "parse") tone(740, .05, .016);
+    else if (k === "err") tone(200, .17, .03, 140);
+    else if (k === "undo") tone(520, .09, .02, 380);
+    else tone(880, .028, .013);
+  }
+
+  /* ---------- разметка ---------- */
+  function mountShell() {
+    if (document.getElementById("rpHost")) return;
+    var h = document.createElement("div");
+    h.id = "rpHost";
+    h.className = "rp-host";
+    h.innerHTML =
+      '<div class="rp-scrim" data-rp="close"></div>' +
+      '<div class="rp-panel" role="dialog" aria-modal="true" aria-label="Разбор отчёта">' +
+        '<header class="rp-top">' +
+          '<span class="rp-mark">🌷</span>' +
+          '<div class="rp-titles"><h3>Разбор отчёта</h3><small>вставь список — журнал заполнится сам</small></div>' +
+          '<div class="rp-topact">' +
+            '<button class="rp-ic" data-rp="sound" id="rpSound" title="Звук">🔊</button>' +
+            '<button class="rp-ic" data-rp="close" title="Закрыть">✕</button>' +
+          '</div>' +
+        '</header>' +
+        '<div class="rp-controls" id="rpControls"></div>' +
+        '<div class="rp-body">' +
+          '<section class="rp-src">' +
+            '<div class="rp-srchead"><b>Текст отчёта</b>' +
+              '<span><button class="rp-mini" data-rp="sample">Пример</button>' +
+              '<button class="rp-mini" data-rp="paste">Вставить</button>' +
+              '<button class="rp-mini" data-rp="clear">Очистить</button></span></div>' +
+            '<textarea id="rpText" class="rp-text" spellcheck="false" placeholder="⏰11.10.2026&#10;&#10;🌷Имя ✅ — Аль Кафирун&#10;🌷Имя 💜 Аль Фатиха&#10;🌷Имя ✖️ не зашла"></textarea>' +
+            '<div class="rp-recent" id="rpRecent"></div>' +
+          '</section>' +
+          '<section class="rp-out">' +
+            '<div class="rp-stats" id="rpStats"></div>' +
+            '<div class="rp-outhead"><b>Разобранные строки</b>' +
+              '<span><input class="rp-find" id="rpFind" data-rp="q" placeholder="Поиск по строкам">' +
+              '<label class="rp-tg small"><input type="checkbox" data-rp="issues" id="rpIssues"><i></i><span>только проблемные</span></label></span></div>' +
+            '<div class="rp-rows" id="rpRows"></div>' +
+          '</section>' +
+        '</div>' +
+        '<footer class="rp-foot" id="rpFoot"></footer>' +
+      '</div>';
+    document.body.appendChild(h);
+    var ta = document.getElementById("rpText");
+    ta.value = R.text;
+    ta.addEventListener("input", function () {
+      R.text = ta.value;
+      clearTimeout(R._t);
+      R._t = setTimeout(function () { parse(); chime("parse"); }, 320);
+    });
+    R.shell = true;
+  }
+
+  function paintControls() {
+    var el = document.getElementById("rpControls");
+    if (!el) return;
+    var opts = function (arr, cur) { return arr.map(function (o) { return '<option value="' + o[0] + '"' + (cur === o[0] ? " selected" : "") + '>' + o[1] + '</option>'; }).join(""); };
+    el.innerHTML =
+      '<label class="rp-f"><span>Дата урока</span><input type="date" data-rp="date" value="' + E(R.date) + '"></label>' +
+      '<label class="rp-f"><span>Считать в</span><select data-rp="unit">' + opts([["surah", "сурах и аятах"], ["page", "страницах"]], R.unit) + '</select></label>' +
+      '<label class="rp-f"><span>Тип чтения</span><select data-rp="kind">' + opts([["new", "новая сдача"], ["review", "повторение"]], R.kind) + '</select></label>' +
+      '<label class="rp-f sym gr"><span>✅ означает</span><select data-rp="map" data-k="check">' + opts([["passed", "сдала"], ["retake", "пересдача"], ["failed", "не сдала"]], R.map.check) + '</select></label>' +
+      '<label class="rp-f sym vi"><span>💜 означает</span><select data-rp="map" data-k="purple">' + opts([["review", "повторение · сдала"], ["passed", "сдала"], ["retake", "пересдача"], ["failed", "не сдала"]], R.map.purple) + '</select></label>' +
+      '<label class="rp-f sym sa"><span>🔷 означает</span><select data-rp="map" data-k="diamond">' + opts([["new", "новая сдача · сдала"], ["passed", "сдала"], ["retake", "пересдача"], ["failed", "не сдала"]], R.map.diamond) + '</select></label>' +
+      '<label class="rp-f sym rd"><span>✖️ «не зашла»</span><select data-rp="crossAbsent">' + opts([["absent", "🔴 без причины"], ["excused", "🟡 уважительная"]], R.crossAbsent) + '</select></label>' +
+      '<label class="rp-f sym rd"><span>✖️ «зашла, не читала»</span><select data-rp="crossPresent">' + opts([["present", "🟢 была, не сдала"], ["excused", "🟡 уважительная"]], R.crossPresent) + '</select></label>' +
+      '<label class="rp-tg"><input type="checkbox" data-rp="strict"' + (R.strict ? " checked" : "") + '><i></i><span>строгие имена</span></label>' +
+      '<label class="rp-tg"><input type="checkbox" data-rp="overwrite"' + (R.overwrite ? " checked" : "") + '><i></i><span>перезаписывать</span></label>' +
+      '<label class="rp-tg"><input type="checkbox" data-rp="skip"' + (R.skipUnknown ? " checked" : "") + '><i></i><span>пропускать ненайденных</span></label>' +
+      '<div class="rp-ctlbtns">' +
+        '<button class="rp-btn" data-rp="reparse">Разобрать заново</button>' +
+        '<button class="rp-btn" data-rp="savepreset">Сохранить правила</button>' +
+        (R.presets.length ? '<select class="rp-preset" data-rp="preset"><option value="">Правила…</option>' + R.presets.map(function (p) { return '<option value="' + E(p.name) + '">' + E(p.name) + '</option>'; }).join("") + '</select>' : "") +
+      '</div>';
+    var snd = document.getElementById("rpSound");
+    if (snd) { snd.textContent = R.sound ? "🔊" : "🔇"; snd.classList.toggle("off", !R.sound); snd.title = R.sound ? "Звук включён — выключить" : "Звук выключен — включить"; }
+    var iss = document.getElementById("rpIssues"); if (iss) iss.checked = R.onlyIssues;
+    paintRecent();
+  }
+
+  function paintRecent() {
+    var el = document.getElementById("rpRecent");
+    if (!el) return;
+    var arr = recent();
+    el.innerHTML = arr.length
+      ? '<b>Недавние разборы</b>' + arr.slice(0, 5).map(function (x, i) {
+          return '<button class="rp-rec" data-rp="load" data-i="' + i + '"><span>' + E(human(x.date)) + '</span><i>' + x.rows + " строк</i></button>";
+        }).join("")
+      : '<span class="rp-hint">Имена берутся из карточек учениц журнала. Совпадения ищутся неточно: «Бинт Мусса» найдёт «Бинт Муса».</span>';
+  }
+
+  function paintStats() {
+    var el = document.getElementById("rpStats");
+    if (!el) return;
+    var s = stats();
+    el.innerHTML =
+      '<div class="rp-st"><b>' + s.total + '</b><span>' + pl(s.total, ["строка", "строки", "строк"]) + '</span></div>' +
+      '<div class="rp-st gr"><b>' + s.matched + '</b><span>узнано</span></div>' +
+      '<div class="rp-st rd"><b>' + s.unknown + '</b><span>не найдено</span></div>' +
+      '<div class="rp-st ok"><b>' + s.present + '</b><span>были</span></div>' +
+      '<div class="rp-st am"><b>' + s.excused + '</b><span>уважительных</span></div>' +
+      '<div class="rp-st bad"><b>' + s.absent + '</b><span>пропуски</span></div>' +
+      '<div class="rp-st vi"><b>' + s.passed + '</b><span>сдала</span></div>' +
+      '<div class="rp-st warn"><b>' + s.retake + '</b><span>пересдача</span></div>' +
+      '<div class="rp-st rd"><b>' + s.failed + '</b><span>не сдала</span></div>' +
+      (s.dup ? '<div class="rp-st nu"><b>' + s.dup + '</b><span>уже в журнале</span></div>' : "");
+  }
+
+  function paintPreview() {
+    var el = document.getElementById("rpRows");
+    if (!el) return;
+    var list = visible();
+    var studs = students();
+    if (!R.parsed) { el.innerHTML = '<div class="rp-empty">Вставь отчёт слева — разбор появится здесь.</div>'; return; }
+    if (!list.length) { el.innerHTML = '<div class="rp-empty">Под фильтр ничего не попало.</div>'; return; }
+
+    el.innerHTML = list.map(function (r) {
+      var issues = !r.sid || r.ambiguous || r.warn.length || r.dup;
+      var sopts = '<option value="">— не найдена —</option>' + studs.map(function (s) {
+        return '<option value="' + E(s.id) + '"' + (r.sid === s.id ? " selected" : "") + '>' + E(s.name) + '</option>';
+      }).join("");
+      var mx = r.unit === "page" ? 604 : ayahMax(r.surah);
+      return '<article class="rp-row' + (r.include ? "" : " off") + (issues ? " issue" : "") + '" data-id="' + r.id + '">' +
+        '<div class="rp-rhead">' +
+          '<label class="rp-ck"><input type="checkbox" data-rp="inc" data-id="' + r.id + '"' + (r.include ? " checked" : "") + '></label>' +
+          '<span class="rp-av">' + E(ini(r.sid ? sname(r.sid) : r.name)) + '</span>' +
+          '<span class="rp-who"><b>' + E(r.sid ? sname(r.sid) : r.name) + '</b>' +
+            '<small>' + (r.sid ? "из текста: " + E(r.name) + " · " + r.score + "%" : "нет совпадения в базе") + '</small></span>' +
+          '<span class="rp-syms">' + r.syms.map(function (k) {
+            var s = SYM.find(function (x) { return x.key === k; });
+            return '<i class="rp-sym ' + s.hue + '">' + s.glyph + '</i>';
+          }).join("") + '</span>' +
+        '</div>' +
+        '<div class="rp-rgrid">' +
+          '<label class="rp-rf wide"><span>Ученица</span><select data-rp="sid" data-id="' + r.id + '">' + sopts + '</select></label>' +
+          '<label class="rp-rf"><span>Посещение</span><select data-rp="att" data-id="' + r.id + '">' +
+            '<option value="">—</option>' +
+            Object.keys(ATT).map(function (k) { return '<option value="' + k + '"' + (r.att === k ? " selected" : "") + '>' + ATT[k].glyph + " " + ATT[k].label + '</option>'; }).join("") +
+          '</select></label>' +
+          '<label class="rp-rf"><span>Итог</span><select data-rp="res" data-id="' + r.id + '">' +
+            Object.keys(RES).map(function (k) { return '<option value="' + k + '"' + (r.result === k ? " selected" : "") + '>' + RES[k].glyph + " " + RES[k].label + '</option>'; }).join("") +
+          '</select></label>' +
+          '<label class="rp-rf"><span>Тип</span><select data-rp="knd" data-id="' + r.id + '">' +
+            '<option value="new"' + (r.kind === "new" ? " selected" : "") + '>сдача</option>' +
+            '<option value="review"' + (r.kind === "review" ? " selected" : "") + '>повторение</option>' +
+          '</select></label>' +
+          '<label class="rp-rf"><span>Единицы</span><select data-rp="un" data-id="' + r.id + '">' +
+            '<option value="surah"' + (r.unit === "surah" ? " selected" : "") + '>сура</option>' +
+            '<option value="page"' + (r.unit === "page" ? " selected" : "") + '>страницы</option>' +
+          '</select></label>' +
+          (r.unit === "surah"
+            ? '<label class="rp-rf wide"><span>Сура</span><select data-rp="sh" data-id="' + r.id + '">' +
+                (function () { var o = ""; for (var i = 1; i <= 114; i++) o += '<option value="' + i + '"' + (r.surah === i ? " selected" : "") + '>' + i + ". " + E(surahName(i)) + '</option>'; return o; })() +
+              '</select></label>'
+            : "") +
+          '<label class="rp-rf num"><span>' + (r.unit === "page" ? "Со стр." : "С аята") + '</span><input type="number" min="1" max="' + mx + '" data-rp="from" data-id="' + r.id + '" value="' + r.from + '"></label>' +
+          '<label class="rp-rf num"><span>' + (r.unit === "page" ? "По стр." : "По аят") + '</span><input type="number" min="1" max="' + mx + '" data-rp="to" data-id="' + r.id + '" value="' + r.to + '"></label>' +
+          '<label class="rp-rf wide"><span>Заметка</span><input data-rp="note" data-id="' + r.id + '" maxlength="200" value="' + E(r.note) + '" placeholder="необязательно"></label>' +
+        '</div>' +
+        '<div class="rp-rfoot">' +
+          '<span class="rp-read">' + E(rangeLabel(r)) + '</span>' +
+          (r.dup ? '<span class="rp-flag nu">уже записано</span>' : "") +
+          (r.ambiguous ? '<span class="rp-flag am">несколько похожих имён</span>' : "") +
+          (!r.sid ? '<span class="rp-flag rd">выбери ученицу</span>' : "") +
+          r.warn.map(function (w) { return '<span class="rp-flag am">' + E(w) + '</span>'; }).join("") +
+          '<button class="rp-mini ghost" data-rp="togglerow" data-id="' + r.id + '">' + (r.include ? "Не записывать" : "Записывать") + '</button>' +
+        '</div>' +
+        (r.cands && r.cands.length && !r.sid
+          ? '<div class="rp-cands">' + r.cands.slice(0, 4).map(function (c) {
+              return '<button class="rp-cand" data-rp="pick" data-id="' + r.id + '" data-sid="' + E(c.sid) + '">' + E(c.name) + '<i>' + c.score + '%</i></button>';
+            }).join("") + '</div>'
+          : "") +
+      '</article>';
+    }).join("");
+  }
+
+  function paintFooter() {
+    var el = document.getElementById("rpFoot");
+    if (!el) return;
+    var s = stats();
+    var ready = R.rows.filter(function (r) { return r.include && r.sid; }).length;
+    el.innerHTML =
+      '<div class="rp-fsum">' +
+        (R.applied
+          ? '<b class="ok">Записано ' + R.applied.att + " посещений и " + R.applied.lr + " чтений · " + E(human(R.applied.date)) + '</b>'
+          : '<b>К записи готово: ' + ready + " " + pl(ready, ["строка", "строки", "строк"]) + '</b>') +
+        '<span>' + (s.unknown ? s.unknown + " без имени · " : "") + (s.dup ? s.dup + " дублей · " : "") + 'дата ' + E(human(R.date)) + '</span>' +
+      '</div>' +
+      '<div class="rp-fact">' +
+        '<button class="rp-btn" data-rp="copy">Скопировать разбор</button>' +
+        '<button class="rp-btn" data-rp="undo"' + (R.undo && !R.busy ? "" : " disabled") + '>Отменить запись</button>' +
+        '<button class="rp-btn soft" data-rp="applyatt"' + (R.busy || !ready ? " disabled" : "") + '>Только посещение</button>' +
+        '<button class="rp-btn soft" data-rp="applylr"' + (R.busy || !ready ? " disabled" : "") + '>Только чтения</button>' +
+        '<button class="rp-btn primary" data-rp="applyall"' + (R.busy || !ready ? " disabled" : "") + '>' + (R.busy ? "Записываю…" : "Заполнить журнал") + '</button>' +
+      '</div>';
+  }
+
+  function paintAll() { paintControls(); paintStats(); paintPreview(); paintFooter(); }
+
+  function openPanel() {
+    R.open = true;
+    mountShell();
+    document.getElementById("rpHost").classList.add("on");
+    document.body.style.overflow = "hidden";
+    loadPresets();
+    if (!R.text) { R.text = SAMPLE; var ta = document.getElementById("rpText"); if (ta) ta.value = SAMPLE; }
+    if (!R.date) R.date = todayKey();
+    paintAll();
+    parse();
+    chime("tap");
+  }
+  function closePanel() {
+    R.open = false;
+    var h = document.getElementById("rpHost");
+    if (h) h.classList.remove("on");
+    document.body.style.overflow = "";
+  }
+
+  function rowById(id) { return R.rows.find(function (r) { return r.id === id; }); }
+
+  function copyReport() {
+    var lines = ["Разбор отчёта · " + human(R.date), ""];
+    R.rows.forEach(function (r) {
+      lines.push((r.include ? "[✓] " : "[ ] ") + (r.sid ? sname(r.sid) : r.name + " (не найдена)") +
+        " · " + (r.att ? ATT[r.att].label : "—") +
+        " · " + rangeLabel(r) + " · " + RES[r.result].label + (r.note ? " · " + r.note : ""));
+    });
+    try { navigator.clipboard.writeText(lines.join("\n")); say("Разбор скопирован"); chime("tap"); }
+    catch (e) { say("Не удалось скопировать", "danger"); }
+  }
+
+  /* ---------- стили ---------- */
+  if (!document.getElementById("rp-css")) {
+    var st = document.createElement("style");
+    st.id = "rp-css";
+    st.textContent = [
+      ".rp-host{--rose:#c2456e;--vi:#7c5cd6;--sa:#2f6fd0;--gr:#178a5a;--am:#b5761a;--rd:#c0392f;",
+      "  --parch:#f7f3e9;--ink:#1b2a23;position:fixed;inset:0;z-index:950;display:none}",
+      ".rp-host.on{display:block}",
+      "[data-theme='dark'] .rp-host{--rose:#e2739a;--vi:#a68cf0;--sa:#6ba3f0;--gr:#4cc38a;--am:#e0a232;--rd:#ef6b5c}",
+      ".rp-scrim{position:absolute;inset:0;background:radial-gradient(120% 80% at 78% -10%,rgba(194,69,110,.22),transparent 58%),radial-gradient(90% 70% at 8% 100%,rgba(124,92,214,.18),transparent 60%),rgba(10,18,14,.62);backdrop-filter:blur(3px)}",
+      ".rp-panel{position:absolute;inset:2.2vh 2vw;display:flex;flex-direction:column;background:var(--surface,#fffdf6);",
+      "  border:1px solid var(--line,#ded5bf);border-radius:20px;overflow:hidden;box-shadow:0 30px 80px rgba(10,18,14,.45);",
+      "  animation:rpIn .26s cubic-bezier(.2,.9,.3,1) both}",
+      "@keyframes rpIn{from{opacity:0;transform:translateY(14px) scale(.99)}to{opacity:1;transform:none}}",
+      ".rp-top{display:flex;align-items:center;gap:13px;padding:15px 20px;border-bottom:1px solid var(--line);",
+      "  background:linear-gradient(112deg,color-mix(in srgb,var(--rose) 12%,var(--surface)),var(--surface) 62%,color-mix(in srgb,var(--vi) 9%,var(--surface)))}",
+      ".rp-mark{font-size:22px;line-height:1;filter:saturate(1.2)}",
+      ".rp-titles{flex:1;min-width:0}",
+      ".rp-titles h3{font-family:var(--font-display,serif);font-weight:400;font-size:21px;letter-spacing:-.3px}",
+      ".rp-titles small{display:block;font-size:11.5px;font-weight:700;color:var(--rose);margin-top:2px}",
+      ".rp-topact{display:flex;gap:7px}",
+      ".rp-ic{width:34px;height:34px;border-radius:10px;border:1px solid var(--line2);background:var(--surface);",
+      "  color:var(--muted);cursor:pointer;font-size:13px;display:grid;place-items:center;transition:.15s}",
+      ".rp-ic:hover{border-color:var(--rose);color:var(--rose)}",
+      ".rp-ic.off{opacity:.55}",
+      ".rp-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;padding:13px 20px;",
+      "  background:var(--surface2);border-bottom:1px solid var(--line)}",
+      ".rp-f{display:flex;flex-direction:column;gap:4px}",
+      ".rp-f>span{font-size:9.5px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--muted)}",
+      ".rp-f input,.rp-f select,.rp-preset{font:inherit;font-size:12px;font-weight:700;padding:7px 10px;min-height:34px;",
+      "  border-radius:9px;border:1px solid var(--line2);background:var(--surface);color:var(--ink)}",
+      ".rp-f input:focus,.rp-f select:focus{outline:none;border-color:var(--rose);box-shadow:0 0 0 3px color-mix(in srgb,var(--rose) 15%,transparent)}",
+      ".rp-f.sym.gr>span{color:var(--gr)}.rp-f.sym.vi>span{color:var(--vi)}",
+      ".rp-f.sym.sa>span{color:var(--sa)}.rp-f.sym.rd>span{color:var(--rd)}",
+      ".rp-f.sym.gr select{border-color:color-mix(in srgb,var(--gr) 40%,var(--line2))}",
+      ".rp-f.sym.vi select{border-color:color-mix(in srgb,var(--vi) 40%,var(--line2))}",
+      ".rp-f.sym.sa select{border-color:color-mix(in srgb,var(--sa) 40%,var(--line2))}",
+      ".rp-f.sym.rd select{border-color:color-mix(in srgb,var(--rd) 40%,var(--line2))}",
+      ".rp-tg{display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:11px;font-weight:800;color:var(--muted);",
+      "  border:1px solid var(--line2);background:var(--surface);padding:7px 10px;border-radius:9px;white-space:nowrap;min-height:34px}",
+      ".rp-tg.small{font-size:10.5px;padding:5px 9px;min-height:30px}",
+      ".rp-tg input{position:absolute;opacity:0;width:1px;height:1px;min-height:0}",
+      ".rp-tg i{width:28px;height:16px;border-radius:8px;background:var(--line2);position:relative;transition:.18s;flex:none}",
+      ".rp-tg i::after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:.18s}",
+      ".rp-tg input:checked+i{background:linear-gradient(135deg,var(--rose),var(--vi))}",
+      ".rp-tg input:checked+i::after{transform:translateX(12px)}",
+      ".rp-ctlbtns{display:flex;gap:7px;align-items:center;margin-left:auto}",
+      ".rp-btn{border:1px solid var(--line2);background:var(--surface);color:var(--ink);cursor:pointer;font:inherit;",
+      "  font-weight:800;font-size:12px;padding:8px 14px;min-height:36px;border-radius:10px;transition:.15s;white-space:nowrap}",
+      ".rp-btn:hover:not(:disabled){border-color:var(--rose);color:var(--rose)}",
+      ".rp-btn:disabled{opacity:.45;cursor:not-allowed}",
+      ".rp-btn.soft{background:color-mix(in srgb,var(--sa) 11%,var(--surface));color:var(--sa);border-color:color-mix(in srgb,var(--sa) 32%,var(--line))}",
+      ".rp-btn.soft:hover{color:var(--sa);filter:brightness(1.05)}",
+      ".rp-btn.primary{background:linear-gradient(135deg,var(--gr),#0f6b4e);color:#fff;border-color:transparent;",
+      "  box-shadow:0 6px 18px color-mix(in srgb,var(--gr) 32%,transparent)}",
+      ".rp-btn.primary:hover{color:#fff;filter:brightness(1.08);transform:translateY(-1px)}",
+      ".rp-body{flex:1;display:grid;grid-template-columns:minmax(300px,36%) 1fr;min-height:0}",
+      ".rp-src{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line);background:var(--surface2);padding:14px 16px}",
+      ".rp-srchead{display:flex;align-items:center;justify-content:space-between;gap:9px;margin-bottom:9px}",
+      ".rp-srchead b{font-size:10.5px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--muted)}",
+      ".rp-srchead span{display:flex;gap:5px}",
+      ".rp-mini{border:1px solid var(--line2);background:var(--surface);cursor:pointer;font:inherit;font-weight:800;",
+      "  font-size:10.5px;padding:5px 9px;border-radius:8px;color:var(--muted);transition:.14s}",
+      ".rp-mini:hover{border-color:var(--rose);color:var(--rose)}",
+      ".rp-mini.ghost{margin-left:auto}",
+      ".rp-text{flex:1;min-height:180px;resize:none;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.75;",
+      "  padding:13px;border-radius:13px;border:1px solid var(--line2);background:var(--surface);color:var(--ink)}",
+      ".rp-text:focus{outline:none;border-color:var(--rose);box-shadow:0 0 0 3px color-mix(in srgb,var(--rose) 13%,transparent)}",
+      ".rp-text{scrollbar-width:thin;scrollbar-color:var(--rose) var(--surface3)}",
+      ".rp-text::-webkit-scrollbar{width:11px}",
+      ".rp-text::-webkit-scrollbar-track{background:var(--surface3);border-radius:8px}",
+      ".rp-text::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--rose),var(--vi));border-radius:8px;border:3px solid var(--surface3)}",
+      ".rp-recent{margin-top:11px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}",
+      ".rp-recent>b{width:100%;font-size:9.5px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--muted)}",
+      ".rp-rec{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line2);background:var(--surface);",
+      "  cursor:pointer;font:inherit;font-weight:700;font-size:11px;padding:5px 9px;border-radius:999px;color:var(--ink)}",
+      ".rp-rec i{font-style:normal;font-size:9.5px;color:var(--muted)}",
+      ".rp-rec:hover{border-color:var(--vi);color:var(--vi)}",
+      ".rp-hint{font-size:11px;font-weight:600;line-height:1.6;color:var(--muted)}",
+      ".rp-out{display:flex;flex-direction:column;min-height:0;padding:14px 16px}",
+      ".rp-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:7px;margin-bottom:12px}",
+      ".rp-st{padding:9px 11px;border-radius:12px;background:var(--surface2);border:1px solid var(--line)}",
+      ".rp-st b{display:block;font-family:var(--font-display,serif);font-size:19px;line-height:1.1;color:var(--muted)}",
+      ".rp-st span{display:block;font-size:9.5px;font-weight:700;color:var(--muted);margin-top:2px}",
+      ".rp-st.gr b{color:var(--gr)}.rp-st.rd b{color:var(--rd)}.rp-st.ok b{color:var(--gr)}",
+      ".rp-st.am b{color:var(--am)}.rp-st.bad b{color:var(--rd)}.rp-st.vi b{color:var(--vi)}",
+      ".rp-st.warn b{color:var(--am)}.rp-st.nu b{color:var(--muted)}",
+      ".rp-outhead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:9px}",
+      ".rp-outhead b{font-size:10.5px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--muted)}",
+      ".rp-outhead span{display:flex;gap:7px;align-items:center}",
+      ".rp-find{font:inherit;font-size:11.5px;font-weight:600;padding:6px 10px;min-height:30px;border-radius:9px;",
+      "  border:1px solid var(--line2);background:var(--surface2);color:var(--ink);min-width:150px}",
+      ".rp-find:focus{outline:none;border-color:var(--rose);background:var(--surface)}",
+      ".rp-rows{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:9px;padding-right:5px}",
+      ".rp-rows{scrollbar-width:thin;scrollbar-color:var(--rose) var(--surface3)}",
+      ".rp-rows::-webkit-scrollbar{width:12px}",
+      ".rp-rows::-webkit-scrollbar-track{background:var(--surface3);border-radius:9px}",
+      ".rp-rows::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--rose),var(--vi));border-radius:9px;border:3px solid var(--surface3)}",
+      ".rp-rows::-webkit-scrollbar-thumb:hover{background:var(--vi)}",
+      ".rp-row{border:1px solid var(--line);border-radius:14px;background:var(--surface);padding:11px 12px;box-shadow:var(--shadow-s)}",
+      ".rp-row.issue{border-color:color-mix(in srgb,var(--am) 42%,var(--line));background:color-mix(in srgb,var(--am) 5%,var(--surface))}",
+      ".rp-row.off{opacity:.55}",
+      ".rp-rhead{display:flex;align-items:center;gap:9px;margin-bottom:9px}",
+      ".rp-ck input{width:16px;height:16px;min-height:0;accent-color:var(--gr);cursor:pointer}",
+      ".rp-av{width:30px;height:30px;border-radius:10px;flex:none;display:grid;place-items:center;color:#fff;font-weight:800;font-size:11px;",
+      "  background:linear-gradient(140deg,var(--rose),var(--vi))}",
+      ".rp-who{flex:1;min-width:0}",
+      ".rp-who b{display:block;font-size:13px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".rp-who small{display:block;font-size:10px;font-weight:600;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".rp-syms{display:flex;gap:3px;flex:none}",
+      ".rp-sym{font-style:normal;font-size:12px;width:22px;height:22px;border-radius:7px;display:grid;place-items:center}",
+      ".rp-sym.gr{background:color-mix(in srgb,var(--gr) 15%,var(--surface))}",
+      ".rp-sym.vi{background:color-mix(in srgb,var(--vi) 15%,var(--surface))}",
+      ".rp-sym.sa{background:color-mix(in srgb,var(--sa) 15%,var(--surface))}",
+      ".rp-sym.rd{background:color-mix(in srgb,var(--rd) 15%,var(--surface))}",
+      ".rp-sym.am{background:color-mix(in srgb,var(--am) 15%,var(--surface))}",
+      ".rp-rgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:7px}",
+      ".rp-rf{display:flex;flex-direction:column;gap:3px;min-width:0}",
+      ".rp-rf.wide{grid-column:span 2}",
+      ".rp-rf.num{max-width:104px}",
+      ".rp-rf>span{font-size:9px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:var(--faint)}",
+      ".rp-rf select,.rp-rf input{font:inherit;font-size:11.5px;font-weight:700;padding:6px 8px;min-height:32px;width:100%;",
+      "  border-radius:8px;border:1px solid var(--line2);background:var(--surface2);color:var(--ink)}",
+      ".rp-rf select:focus,.rp-rf input:focus{outline:none;border-color:var(--rose);background:var(--surface)}",
+      ".rp-rfoot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:9px;padding-top:8px;border-top:1px solid var(--line)}",
+      ".rp-read{font-family:var(--font-display,serif);font-size:13px;color:var(--sa)}",
+      ".rp-flag{font-size:9.5px;font-weight:800;padding:3px 8px;border-radius:999px}",
+      ".rp-flag.am{background:color-mix(in srgb,var(--am) 15%,var(--surface));color:var(--am)}",
+      ".rp-flag.rd{background:color-mix(in srgb,var(--rd) 15%,var(--surface));color:var(--rd)}",
+      ".rp-flag.nu{background:var(--surface3);color:var(--muted)}",
+      ".rp-cands{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}",
+      ".rp-cand{display:inline-flex;align-items:center;gap:5px;border:1px dashed color-mix(in srgb,var(--vi) 45%,var(--line));",
+      "  background:color-mix(in srgb,var(--vi) 7%,var(--surface));cursor:pointer;font:inherit;font-weight:800;font-size:11px;",
+      "  padding:5px 9px;border-radius:999px;color:var(--vi)}",
+      ".rp-cand i{font-style:normal;font-size:9px;opacity:.75}",
+      ".rp-cand:hover{border-style:solid;filter:brightness(1.05)}",
+      ".rp-empty{padding:28px;text-align:center;font-size:12.5px;font-weight:600;color:var(--muted);",
+      "  border:1px dashed var(--line2);border-radius:14px;line-height:1.7}",
+      ".rp-foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:13px 20px;border-top:1px solid var(--line);",
+      "  background:linear-gradient(112deg,color-mix(in srgb,var(--gr) 8%,var(--surface2)),var(--surface2))}",
+      ".rp-fsum{flex:1;min-width:200px}",
+      ".rp-fsum b{display:block;font-size:13px;font-weight:800}",
+      ".rp-fsum b.ok{color:var(--gr)}",
+      ".rp-fsum span{display:block;font-size:11px;font-weight:600;color:var(--muted);margin-top:2px}",
+      ".rp-fact{display:flex;gap:8px;flex-wrap:wrap}",
+      ".rp-entry{display:inline-flex;align-items:center;gap:7px;border:1px solid color-mix(in srgb,#c2456e 40%,var(--line2));",
+      "  background:color-mix(in srgb,#c2456e 10%,var(--surface));color:#c2456e;cursor:pointer;font:inherit;font-weight:800;",
+      "  font-size:12px;padding:8px 13px;min-height:38px;border-radius:10px;transition:.15s;white-space:nowrap}",
+      ".rp-entry:hover{filter:brightness(1.06);transform:translateY(-1px)}",
+      "[data-theme='dark'] .rp-entry{color:#e2739a;border-color:#7a3350;background:#2c1622}",
+      "@media(max-width:900px){.rp-panel{inset:0;border-radius:0}.rp-body{grid-template-columns:1fr;overflow-y:auto}",
+      "  .rp-src{border-right:0;border-bottom:1px solid var(--line)}.rp-text{min-height:150px;max-height:32vh}",
+      "  .rp-rows{max-height:none;overflow:visible}.rp-out{min-height:auto}.rp-ctlbtns{margin-left:0;width:100%}",
+      "  .rp-rf.wide{grid-column:span 2}.rp-foot{position:sticky;bottom:0}}",
+      "@media(prefers-reduced-motion:reduce){.rp-panel{animation:none}.rp-btn,.rp-tg i,.rp-tg i::after{transition:none}}"
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  /* ---------- события ---------- */
+  document.addEventListener("click", async function (e) {
+    var t = e.target.closest("[data-rp]");
+    if (!t) return;
+    var a = t.dataset.rp;
+    if (["date","unit","kind","map","crossAbsent","crossPresent","strict","overwrite","skip","q","issues","preset","sid","att","res","knd","un","sh","from","to","note","inc"].indexOf(a) >= 0) return;
+    e.preventDefault(); e.stopPropagation();
+
+    if (a === "open") { openPanel(); return; }
+    if (a === "close") { closePanel(); return; }
+    if (a === "sound") { R.sound = !R.sound; if (R.sound) chime("tap"); paintControls(); return; }
+    if (a === "sample") { R.text = SAMPLE; document.getElementById("rpText").value = SAMPLE; parse(); chime("parse"); return; }
+    if (a === "clear") { R.text = ""; R.rows = []; R.parsed = false; document.getElementById("rpText").value = ""; paintAll(); return; }
+    if (a === "paste") {
+      try { var txt = await navigator.clipboard.readText(); R.text = txt; document.getElementById("rpText").value = txt; parse(); chime("parse"); }
+      catch (x) { say("Вставь вручную: Ctrl+V в поле", "info"); }
+      return;
+    }
+    if (a === "reparse") { parse(); chime("parse"); return; }
+    if (a === "savepreset") { savePreset(); return; }
+    if (a === "load") {
+      var arr = recent(), x = arr[+t.dataset.i];
+      if (x) { R.text = x.text; R.date = x.date; document.getElementById("rpText").value = x.text; parse(); chime("parse"); }
+      return;
+    }
+    if (a === "pick") { var r = rowById(t.dataset.id); if (r) { r.sid = t.dataset.sid; r.ambiguous = false; markDuplicates(); paintPreview(); paintStats(); paintFooter(); chime("tap"); } return; }
+    if (a === "togglerow") { var r2 = rowById(t.dataset.id); if (r2) { r2.include = !r2.include; paintPreview(); paintFooter(); } return; }
+    if (a === "copy") { copyReport(); return; }
+    if (a === "applyall") { await apply("all"); return; }
+    if (a === "applyatt") { await apply("attendance"); return; }
+    if (a === "applylr") { await apply("readings"); return; }
+    if (a === "undo") { await undoApply(); return; }
+  }, true);
+
+  document.addEventListener("input", function (e) {
+    var el = e.target;
+    if (!el.dataset || !el.dataset.rp) return;
+    var a = el.dataset.rp, r = el.dataset.id ? rowById(el.dataset.id) : null;
+    if (a === "q") { R.q = el.value; paintPreview(); return; }
+    if (a === "note" && r) { r.note = el.value; return; }
+    if ((a === "from" || a === "to") && r) {
+      var mx = r.unit === "page" ? 604 : ayahMax(r.surah);
+      r[a] = Math.max(1, Math.min(mx, parseInt(el.value, 10) || 1));
+      if (r.to < r.from) r.to = r.from;
+      markDuplicates(); paintFooter();
+      var lab = el.closest(".rp-row").querySelector(".rp-read");
+      if (lab) lab.textContent = rangeLabel(r);
+      return;
+    }
+  }, true);
+
+  document.addEventListener("change", function (e) {
+    var el = e.target;
+    if (!el.dataset || !el.dataset.rp) return;
+    var a = el.dataset.rp, r = el.dataset.id ? rowById(el.dataset.id) : null;
+    var reparse = false;
+
+    if (a === "date") { R.date = el.value || todayKey(); markDuplicates(); paintPreview(); paintStats(); paintFooter(); return; }
+    if (a === "unit") { R.unit = el.value; reparse = true; }
+    else if (a === "kind") { R.kind = el.value; reparse = true; }
+    else if (a === "map") { R.map[el.dataset.k] = el.value; reparse = true; }
+    else if (a === "crossAbsent") { R.crossAbsent = el.value; reparse = true; }
+    else if (a === "crossPresent") { R.crossPresent = el.value; reparse = true; }
+    else if (a === "strict") { R.strict = el.checked; reparse = true; }
+    else if (a === "overwrite") { R.overwrite = el.checked; markDuplicates(); paintPreview(); paintFooter(); return; }
+    else if (a === "skip") { R.skipUnknown = el.checked; paintFooter(); return; }
+    else if (a === "issues") { R.onlyIssues = el.checked; paintPreview(); return; }
+    else if (a === "preset") { if (el.value) applyPreset(el.value); return; }
+    else if (r) {
+      if (a === "inc") { r.include = el.checked; paintPreview(); paintFooter(); return; }
+      if (a === "sid") { r.sid = el.value; r.ambiguous = false; }
+      if (a === "att") r.att = el.value;
+      if (a === "res") r.result = el.value;
+      if (a === "knd") r.kind = el.value;
+      if (a === "un") { r.unit = el.value; var mx = el.value === "page" ? 604 : ayahMax(r.surah); r.from = 1; r.to = Math.min(r.to, mx); }
+      if (a === "sh") { r.surah = +el.value; var m2 = ayahMax(r.surah); r.from = 1; r.to = m2; }
+      if (a === "from" || a === "to") { var m3 = r.unit === "page" ? 604 : ayahMax(r.surah); r[a] = Math.max(1, Math.min(m3, +el.value || 1)); if (r.to < r.from) r.to = r.from; }
+      r.hasReading = true;
+      markDuplicates(); paintPreview(); paintStats(); paintFooter(); chime("tap");
+      return;
+    }
+    if (reparse) { parse(); chime("tap"); }
+  }, true);
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && R.open) { e.preventDefault(); closePanel(); }
+  }, true);
+
+  /* ---------- вход в разделе «Посещение» ---------- */
+  function injectEntry() {
+    if (!staff()) return;
+    var bar = document.querySelector(".att-bar");
+    if (bar && !bar.querySelector('[data-rp="open"]')) {
+      var b = document.createElement("button");
+      b.className = "rp-entry";
+      b.setAttribute("data-rp", "open");
+      b.innerHTML = "🌷 Разбор отчёта";
+      bar.appendChild(b);
+    }
+    var lr = document.getElementById("lrBar");
+    if (lr && !lr.querySelector('[data-rp="open"]')) {
+      var b2 = document.createElement("button");
+      b2.className = "rp-entry";
+      b2.setAttribute("data-rp", "open");
+      b2.innerHTML = "🌷 Разбор отчёта";
+      lr.appendChild(b2);
+    }
+  }
+
+  var mo = null, moTarget = null, applying = false;
+  function watch() {
+    var root = document.getElementById("attRoot");
+    if (!root) { if (mo) { mo.disconnect(); mo = null; moTarget = null; } return; }
+    if (moTarget !== root) {
+      if (mo) mo.disconnect();
+      moTarget = root;
+      mo = new MutationObserver(function () {
+        if (applying) return;
+        applying = true;
+        try { injectEntry(); } catch (e) {}
+        setTimeout(function () { applying = false; }, 0);
+      });
+      mo.observe(root, { childList: true });
+    }
+    injectEntry();
+  }
+
+  ["renderView", "renderAll", "go"].forEach(function (n) {
+    var f = window[n];
+    if (typeof f !== "function" || f.__rpWrapped) return;
+    var w = function () {
+      var r = f.apply(this, arguments);
+      setTimeout(watch, 110);
+      setTimeout(injectEntry, 480);
+      return r;
+    };
+    w.__rpWrapped = true;
+    window[n] = w;
+  });
+
+  window.HifzReport = { open: openPanel, parse: parse, state: R };
+
+  var tries = 0;
+  var boot = setInterval(function () {
+    tries++;
+    if (staff() && document.querySelector(".att-page")) { clearInterval(boot); watch(); }
+    if (tries > 110) clearInterval(boot);
+  }, 450);
+  setTimeout(injectEntry, 1500);
+  setInterval(function () { if (document.querySelector(".att-page")) injectEntry(); }, 2600);
+})();
+   </script>
 </body>
    </html>
